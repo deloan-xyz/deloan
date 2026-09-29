@@ -6,7 +6,7 @@ import { WAD, PRICE_SCALE, units, compact, pct, ratio, price, parseUnits, short,
 
 const net = pickNetwork();
 // Preview-only headless test shim (web/dev/mock-adena.js); never on mainnet.
-if (net.key === "preview" && new URLSearchParams(location.search).get("mock")) await import("../dev/mock-adena.js");
+if (net.chainId === "dev" && new URLSearchParams(location.search).get("mock")) await import("../dev/mock-adena.js");
 const chain = new Chain(net);
 const wallet = new Wallet(net, () => { refreshUser().then(render); });
 const $ = (s) => document.querySelector(s);
@@ -73,7 +73,7 @@ async function refreshAll() {
 // ---------- helpers ----------
 
 const market = (id) => state.markets?.find((m) => String(m.id) === String(id));
-const tokIcon = (t) => `<span class="tok tok-${["GNOT", "GNS"].includes(t.symbol) ? t.symbol : "other"}" title="${esc(t.symbol)}">${esc(t.symbol.slice(0, 4))}</span>`;
+const tokIcon = (t) => `<span class="tok tok-${{ GNOT: "GNOT", GNS: "GNS", TGNS: "GNS" }[t.symbol] || "other"}" title="${esc(t.symbol)}">${esc(t.symbol.slice(0, 4))}</span>`;
 const priceLine = (m) => m.oracle.price
   ? `1 ${esc(m.collateral.symbol)} = ${price(m.oracle.price, m.loan.decimals, m.collateral.decimals)} ${esc(m.loan.symbol)}`
   : "Price pending";
@@ -154,7 +154,24 @@ function viewMarkets() {
   }).join("");
   return `<div class="page-head"><div><h1>Markets</h1>
     <p>Lend to earn interest, or borrow against collateral. Each market is isolated: a problem in one cannot spread to the other.</p></div></div>
+    ${faucetCard()}
     <div class="markets">${cards}</div>`;
+}
+
+// Testnet networks only: tokens to try the markets with.
+function faucetCard() {
+  const f = net.faucets;
+  if (!f) return "";
+  const t = f.token;
+  return `<div class="card card-pad faucet">
+    <div><h3>Testnet: get tokens to try it</h3>
+    <p class="muted">These tokens have no value. ${esc(t.symbol)} stands in for GNS on this testnet.</p></div>
+    <div class="faucet-actions">
+      ${f.gnot ? `<a class="btn" href="${esc(f.gnot)}" target="_blank" rel="noopener">Get GNOT ↗</a>` : ""}
+      <button class="btn btn-primary" data-act="faucet" ${wallet.address && !wallet.wrongNetwork ? "" : "disabled"}>Get ${units(t.amount, t.decimals, 0)} ${esc(t.symbol)}</button>
+    </div>
+    <div class="note">${wallet.address ? `The ${esc(t.symbol)} faucet gives once an ${esc(t.every)} per address.` : "Connect a wallet to use the faucet."}</div>
+  </div>`;
 }
 
 const TABS = {
@@ -479,6 +496,11 @@ document.addEventListener("click", async (e) => {
     if (act === "connect") { await wallet.connect(); return; }
     if (act === "switch") { await wallet.switchNetwork(); return; }
     if (act === "reload-liq") { await refreshLiquidations(); render(); return; }
+    if (act === "faucet" && net.faucets) {
+      const t = net.faucets.token;
+      await submit([{ pkg: t.pkg, func: t.func, args: [], gas: 20e6 }]);
+      return;
+    }
     const r = route();
     if (act === "max" && r.name === "market") {
       const m = market(r.id), pos = state.positions[m.id], cfg = TABS[state.panel.tab];

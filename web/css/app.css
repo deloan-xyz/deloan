@@ -103,6 +103,12 @@ h3 { font-size: 15px; font-weight: 600; }
 .card-pad { padding: 20px; }
 .stack > * + * { margin-top: 16px; }
 
+/* testnet faucet */
+.faucet { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 16px; }
+.faucet p { margin: 4px 0 0; font-size: 14px; }
+.faucet-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.faucet .note { width: 100%; margin-top: 0; }
+
 /* market cards */
 .markets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; }
 .mcard { padding: 20px; display: flex; flex-direction: column; gap: 18px; color: var(--text); transition: border-color .15s; }

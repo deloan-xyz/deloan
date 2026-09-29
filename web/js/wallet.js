@@ -46,7 +46,7 @@ export class Wallet {
     if (this.net.adenaNetwork) {
       await this.adena.AddNetwork({
         chainId: this.net.chainId,
-        chainName: "Deloan preview",
+        chainName: this.net.name,
         rpcUrl: new URL(this.net.rpc[0], location.href).href.replace(/\/$/, ""),
       });
     }

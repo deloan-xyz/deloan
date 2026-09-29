@@ -1,6 +1,12 @@
 // Network configuration. The site picks a network from ?net=... or, by
 // default, from the hostname: the preview host serves the rehearsal chain.
 const DEPLOYER = "g1vfkv284vqp2pcvu4yvsws4rp3px35p3rfn2g29";
+// Testnet builds deploy under a separate testnet-only key.
+const TESTNET_DEPLOYER = "g1uqwd88t53gl2trq4et9wh0z085y4308kjz04xx";
+const testnetBase = `gno.land/r/${TESTNET_DEPLOYER}/deloan`;
+const testnetFaucets = {
+  token: { pkg: `${testnetBase}/testnet/tgns`, func: "Faucet", symbol: "TGNS", amount: 10_000_000_000n, decimals: 6, every: "hour" },
+};
 
 export const NETWORKS = {
   mainnet: {
@@ -10,6 +16,29 @@ export const NETWORKS = {
     realm: `gno.land/r/${DEPLOYER}/deloan/markets`,
     explorer: "https://gno.land",
     gasPrice: 1n, // ugnot per 1000 gas (auth/gasprice on gnoland-1)
+  },
+  onyx: {
+    name: "onyx testnet",
+    chainId: "onyx-1",
+    rpc: ["https://rpc.onyx.testnets.gno.land"],
+    realm: `${testnetBase}/markets`,
+    explorer: "https://onyx.gno.land",
+    gasPrice: 1n,
+    testnet: true,
+    adenaNetwork: true,
+    faucets: { ...testnetFaucets, gnot: "https://faucet.onyx.testnets.gno.land" },
+  },
+  // The onyx build rehearsed on the private preview chain.
+  "preview-onyx": {
+    name: "Preview (onyx build)",
+    chainId: "dev",
+    rpc: ["/rpc"],
+    realm: `${testnetBase}/markets`,
+    explorer: "",
+    gasPrice: 1n,
+    testnet: true,
+    adenaNetwork: true,
+    faucets: testnetFaucets,
   },
   preview: {
     name: "Preview (rehearsal chain)",
