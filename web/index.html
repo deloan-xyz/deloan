@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Deloan</title>
+  <meta name="description" content="Isolated lending markets on gno.land">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231f5eff'/%3E%3Cpath d='M9 22V10h6.5a6 6 0 0 1 0 12z' fill='none' stroke='white' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <a class="brand" href="#/">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span class="brand-name">Deloan</span>
+      </a>
+      <nav class="nav" aria-label="Main">
+        <a href="#/" data-route="markets">Markets</a>
+        <a href="#/liquidations" data-route="liquidations">Liquidations</a>
+        <a href="#/governance" data-route="governance">Governance</a>
+      </nav>
+      <div class="top-right">
+        <span id="net-badge" class="badge"></span>
+        <button id="theme" class="icon-btn" type="button" aria-label="Switch theme">◐</button>
+        <button id="connect" class="btn btn-primary" type="button">Connect wallet</button>
+      </div>
+    </div>
+  </header>
+  <div id="banner" class="banner" hidden></div>
+  <main id="app" class="page" aria-live="polite"></main>
+  <footer class="foot">
+    <div class="foot-inner">
+      <span>Open source, and every rule is on chain.</span>
+      <a id="realm-link" href="#" target="_blank" rel="noopener">Read the realm</a>
+    </div>
+  </footer>
+  <div id="toasts" class="toasts" role="status"></div>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

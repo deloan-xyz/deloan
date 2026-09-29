@@ -1,0 +1,324 @@
+package markets
+
+// Read-only JSON views for the web frontend and bots. Every amount is a
+// decimal string in base units (values can exceed what JavaScript numbers
+// hold exactly); WAD fields are 1e18 = 100%; prices are loan base units per
+// collateral base unit, times 1e36. Interest is included up to the current
+// block. None of these write state.
+
+import (
+	"chain"
+	"strconv"
+	"strings"
+
+	u256 "gno.land/p/onbloc/uint256/v0"
+
+	"gno.land/p/deloan/irm"
+	"gno.land/p/deloan/market"
+	"gno.land/p/deloan/wmath"
+	"gno.land/r/nt/grc20reg/v0"
+)
+
+// MarketsJSON returns every market as a JSON array.
+func MarketsJSON() string {
+	var parts []string
+	marketsByID.Iterate("", "", func(_ string, v any) bool {
+		parts = append(parts, marketJSON(v.(*entry)))
+		return false
+	})
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// MarketJSON returns one market as a JSON object.
+func MarketJSON(marketID uint64) string { return marketJSON(mustGet(marketID)) }
+
+func marketJSON(e *entry) string {
+	m, p := e.M, e.M.Params
+	t := now()
+	supplied, borrowed := m.TotalsAt(t)
+	u := irm.Utilization(supplied, borrowed)
+	q := e.Oracle.read()
+	var b jb
+	b.obj()
+	b.num("id", strconv.FormatUint(e.ID, 10))
+	b.raw("loan", tokenJSON(e.LoanToken))
+	b.raw("collateral", tokenJSON(e.CollateralToken))
+	b.str("supplied", supplied.Dec())
+	b.str("borrowed", borrowed.Dec())
+	b.str("available", zeroSub(supplied, borrowed).Dec())
+	b.str("collateralTotal", m.TotalCollateral.Dec())
+	b.str("utilization", u.Dec())
+	b.str("borrowApr", p.IRM.AnnualBorrowRate(u).Dec())
+	b.str("supplyApr", p.IRM.AnnualSupplyRate(supplied, borrowed, p.ReserveFactor).Dec())
+	b.raw("params", paramsJSON(p))
+	b.raw("oracle", oracleJSON(e, q))
+	b.boolean("frozen", m.Frozen)
+	b.boolean("paused", m.Paused)
+	b.num("positions", strconv.Itoa(m.PositionCount()))
+	b.num("lastUpdate", fmtInt(m.LastUpdate))
+	b.num("now", fmtInt(t))
+	return b.end()
+}
+
+func tokenJSON(key string) string {
+	var b jb
+	b.obj()
+	b.str("key", key)
+	b.str("realm", key[:strings.LastIndex(key, ".")])
+	b.str("symbol", symbol(key))
+	b.num("decimals", strconv.Itoa(decimals(key)))
+	// Native GNOT wrapped 1:1 as wugnot: the frontend wraps and unwraps.
+	b.boolean("wrapsNative", key == wugnotKey)
+	return b.end()
+}
+
+func paramsJSON(p market.Params) string {
+	var b jb
+	b.obj()
+	b.str("maxLtv", strconv.FormatUint(p.MaxLTV, 10))
+	b.str("lltv", strconv.FormatUint(p.LLTV, 10))
+	b.str("liquidationBonus", strconv.FormatUint(p.LiquidationBonus, 10))
+	b.str("closeFactor", strconv.FormatUint(p.CloseFactor, 10))
+	b.str("reserveFactor", strconv.FormatUint(p.ReserveFactor, 10))
+	b.str("supplyCap", fmtInt(p.SupplyCap))
+	b.str("borrowCap", fmtInt(p.BorrowCap))
+	b.str("collateralCap", fmtInt(p.CollateralCap))
+	b.str("irmBase", strconv.FormatUint(p.IRM.Base, 10))
+	b.str("irmSlope1", strconv.FormatUint(p.IRM.Slope1, 10))
+	b.str("irmSlope2", strconv.FormatUint(p.IRM.Slope2, 10))
+	b.str("irmKink", strconv.FormatUint(p.IRM.Kink, 10))
+	return b.end()
+}
+
+func oracleJSON(e *entry, q Quote) string {
+	var b jb
+	b.obj()
+	b.str("pool", e.Oracle.PoolPath)
+	b.num("window", strconv.FormatUint(uint64(e.Oracle.Window), 10))
+	b.num("maxDeviation", strconv.FormatInt(int64(e.Oracle.MaxDeviation), 10))
+	switch {
+	case q.Err != nil:
+		b.str("status", "unavailable")
+		b.str("reason", q.Err.Error())
+	case q.Deviation() > e.Oracle.MaxDeviation:
+		b.str("status", "moving")
+	default:
+		b.str("status", "ok")
+	}
+	if q.Err == nil {
+		b.str("price", q.Price.Dec())
+		b.num("twapTick", strconv.FormatInt(int64(q.TwapTick), 10))
+		b.num("spotTick", strconv.FormatInt(int64(q.SpotTick), 10))
+	}
+	return b.end()
+}
+
+// PositionJSON returns an account's position with everything a UI needs to
+// act on it: balances, health, liquidation price and the room left to
+// borrow or withdraw collateral at the current oracle price.
+func PositionJSON(marketID uint64, account address) string {
+	e := mustGet(marketID)
+	m, p := e.M, e.M.Params
+	t := now()
+	pos := m.Position(account)
+	debt := m.DebtAt(t, account)
+	supplied, borrowed := m.TotalsAt(t)
+	var b jb
+	b.obj()
+	b.str("account", account.String())
+	b.str("supplied", m.SupplyBalanceAt(t, account).Dec())
+	b.str("debt", debt.Dec())
+	b.str("collateral", pos.Collateral.Dec())
+	q := e.Oracle.read()
+	if q.Err != nil {
+		b.null("healthFactor")
+		b.null("liquidationPrice")
+		b.null("maxBorrow")
+		b.null("maxWithdrawCollateral")
+		b.boolean("liquidatable", false)
+		return b.end()
+	}
+	value := wmath.MulDivDown(pos.Collateral, q.Price, market.PriceScale)
+	if debt.IsZero() {
+		b.null("healthFactor")
+		b.null("liquidationPrice")
+		b.str("maxWithdrawCollateral", pos.Collateral.Dec())
+	} else {
+		b.str("healthFactor", m.HealthFactorAt(t, account, q.Price).Dec())
+		if pos.Collateral.IsZero() {
+			b.null("liquidationPrice")
+		} else {
+			// Collateral price at which debt = collateral * price * LLTV.
+			liq := wmath.MulDivUp(wmath.WDivUp(debt, wmath.U(p.LLTV)), market.PriceScale, pos.Collateral)
+			b.str("liquidationPrice", liq.Dec())
+		}
+		// Collateral that must stay: debt / (price * MaxLTV), rounded up.
+		keep := wmath.MulDivUp(wmath.WDivUp(debt, wmath.U(p.MaxLTV)), market.PriceScale, q.Price)
+		b.str("maxWithdrawCollateral", zeroSub(pos.Collateral, keep).Dec())
+	}
+	room := zeroSub(wmath.WMulDown(value, wmath.U(p.MaxLTV)), debt)
+	room = wmath.Min(room, zeroSub(supplied, borrowed))
+	room = wmath.Min(room, zeroSub(wmath.U(uint64(p.BorrowCap)), borrowed))
+	b.str("maxBorrow", room.Dec())
+	b.boolean("liquidatable", !m.Paused && m.IsLiquidatableAt(t, account, q.Price))
+	return b.end()
+}
+
+// WalletJSON returns an account's balance and its allowance to this realm
+// for each token the markets use, so a UI knows what to approve.
+func WalletJSON(account address) string {
+	seen := map[string]bool{}
+	var parts []string
+	add := func(key string) {
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		tok := grc20reg.MustGet(key)
+		var b jb
+		b.obj()
+		b.str("key", key)
+		b.str("balance", fmtInt(tok.BalanceOf(account)))
+		b.str("allowance", fmtInt(tok.Allowance(account, realmAddress())))
+		parts = append(parts, b.end())
+	}
+	marketsByID.Iterate("", "", func(_ string, v any) bool {
+		e := v.(*entry)
+		add(e.LoanToken)
+		add(e.CollateralToken)
+		return false
+	})
+	return "[" + strings.Join(parts, ",") + "]"
+}
+
+// LiquidatableJSON lists liquidatable borrowers with their debt, collateral
+// and health factor, scanning up to `limit` borrowers after `after`. `next`
+// is the cursor for the following page ("" at the end).
+func LiquidatableJSON(marketID uint64, after string, limit int) string {
+	e := mustGet(marketID)
+	m := e.M
+	t := now()
+	q := e.Oracle.read()
+	var items []string
+	next, scanned := "", 0
+	m.IteratePositionsAfter(after, func(a address, p market.Position) bool {
+		if p.BorrowShares.IsZero() {
+			return false
+		}
+		scanned++
+		next = a.String()
+		if q.Err == nil && !m.Paused && m.IsLiquidatableAt(t, a, q.Price) {
+			var b jb
+			b.obj()
+			b.str("account", a.String())
+			b.str("debt", m.DebtAt(t, a).Dec())
+			b.str("collateral", p.Collateral.Dec())
+			b.str("healthFactor", m.HealthFactorAt(t, a, q.Price).Dec())
+			items = append(items, b.end())
+		}
+		return scanned >= limit
+	})
+	if scanned < limit {
+		next = ""
+	}
+	var b jb
+	b.obj()
+	b.raw("items", "["+strings.Join(items, ",")+"]")
+	b.str("next", next)
+	b.str("oracle", map[bool]string{true: "ok", false: "unavailable"}[q.Err == nil])
+	b.boolean("paused", m.Paused)
+	return b.end()
+}
+
+// AdminJSON returns the roles, the delay and the timelock queue.
+func AdminJSON() string {
+	var qs []string
+	queue.Iterate("", "", func(_ string, v any) bool {
+		a := v.(*action)
+		var b jb
+		b.obj()
+		b.num("id", strconv.FormatUint(a.ID, 10))
+		b.str("kind", string(a.Kind))
+		b.str("summary", a.Summary)
+		b.num("eta", fmtInt(a.ETA))
+		b.num("expires", fmtInt(a.ETA+GracePeriod))
+		qs = append(qs, b.end())
+		return false
+	})
+	var b jb
+	b.obj()
+	b.str("owner", owner.String())
+	b.str("guardian", guardian.String())
+	b.str("pendingOwner", pendingOwner.String())
+	b.num("delay", fmtInt(delay))
+	b.raw("queue", "["+strings.Join(qs, ",")+"]")
+	b.str("realmAddress", realmAddress().String())
+	return b.end()
+}
+
+// ---- tiny JSON builder ----
+
+type jb struct {
+	sb    strings.Builder
+	first bool
+}
+
+func (b *jb) obj() { b.sb.WriteString("{"); b.first = true }
+
+func (b *jb) key(k string) {
+	if !b.first {
+		b.sb.WriteString(",")
+	}
+	b.first = false
+	b.sb.WriteString(strconv.Quote(k) + ":")
+}
+
+func (b *jb) str(k, v string)       { b.key(k); b.sb.WriteString(jsonString(v)) }
+func (b *jb) num(k, v string)       { b.key(k); b.sb.WriteString(v) }
+func (b *jb) raw(k, v string)       { b.key(k); b.sb.WriteString(v) }
+func (b *jb) null(k string)         { b.key(k); b.sb.WriteString("null") }
+func (b *jb) boolean(k string, v bool) {
+	b.key(k)
+	if v {
+		b.sb.WriteString("true")
+	} else {
+		b.sb.WriteString("false")
+	}
+}
+func (b *jb) end() string { b.sb.WriteString("}"); return b.sb.String() }
+
+// jsonString escapes for JSON. strconv.Quote is not JSON-safe for every
+// input (it emits \x escapes), so escape by hand.
+func jsonString(s string) string {
+	var out strings.Builder
+	out.WriteString(`"`)
+	for _, r := range s {
+		switch {
+		case r == '"':
+			out.WriteString(`\"`)
+		case r == '\\':
+			out.WriteString(`\\`)
+		case r < 0x20:
+			out.WriteString(`\u00`)
+			out.WriteString(string("0123456789abcdef"[r>>4]))
+			out.WriteString(string("0123456789abcdef"[r&0xf]))
+		default:
+			out.WriteRune(r)
+		}
+	}
+	out.WriteString(`"`)
+	return out.String()
+}
+
+func zeroSub(x, y *u256.Uint) *u256.Uint {
+	if y.Gte(x) {
+		return u256.Zero()
+	}
+	return wmath.Sub(x, y)
+}
+
+// pkgPath is rewritten to the deployer's namespace by the release build.
+const pkgPath = "gno.land/r/deloan/markets"
+
+// realmAddress is this realm's address, which users approve on their tokens.
+func realmAddress() address { return chain.PackageAddress(pkgPath) }
