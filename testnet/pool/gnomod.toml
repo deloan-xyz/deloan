@@ -1,0 +1,2 @@
+module = "gno.land/r/deloan/testnet/pool"
+gno = "0.9"

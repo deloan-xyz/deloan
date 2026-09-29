@@ -23,6 +23,12 @@ GNO=${DELOAN_GNO:-$(command -v gno)}
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 PKGS=(p/wmath p/irm p/market p/tickprice r/markets)   # dependency order
 
+# Testnet-only stand-ins (deployed by testnet builds, never on mainnet),
+# linted and tested like the rest. src:dest-under-examples.
+TESTNET=(testnet/pool:gno.land/r/deloan/testnet/pool
+         testnet/halt:gno.land/r/deloan/testnet/halt
+         testnet/tgns:gno.land/r/deloan/testnet/tgns)
+
 # Test-only stubs, staged but never deployed: a stand-in for GnoSwap's pool
 # realm at its real path, and two mintable GRC20s. src:dest-under-examples.
 STUBS=(test/stubs/gnoswap_pool:gno.land/r/gnoswap/pool
@@ -57,5 +63,13 @@ for pkg in "${PKGS[@]}"; do
   echo "== $pkg"
   (cd "$GNOROOT/examples/gno.land/$kind/deloan/$name" &&
     GNOROOT="$GNOROOT" "$GNO" lint . &&
+    GNOROOT="$GNOROOT" "$GNO" test ${VERBOSE:+-v} .)
+done
+
+for tn in "${TESTNET[@]}"; do
+  src=${tn%%:*}; dest="$GNOROOT/examples/${tn#*:}"
+  mkdir -p "$dest" && cp "$SRC/$src"/*.gno "$SRC/$src"/gnomod.toml "$dest/"
+  echo "== $src (testnet only)"
+  (cd "$dest" && GNOROOT="$GNOROOT" "$GNO" lint . &&
     GNOROOT="$GNOROOT" "$GNO" test ${VERBOSE:+-v} .)
 done

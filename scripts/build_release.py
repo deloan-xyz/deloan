@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a deployable copy of Deloan for one deployer address.
 
-Usage: build_release.py --deployer g1... --commit SHA --out DIR
+Usage: build_release.py --deployer g1... --commit SHA --out DIR [--network mainnet|onyx]
 
 - rewrites the placeholder namespace gno.land/{p,r}/deloan/... to
   gno.land/{p,r}/<deployer>/deloan/... in imports, gnomod.toml and links
@@ -12,11 +12,20 @@ Usage: build_release.py --deployer g1... --commit SHA --out DIR
   audited commit), and unless the timelock constants are the real ones
 - prints the sha256 of every output file, to compare with what is deployed
 
+--network onyx builds a TESTNET release for a chain without GnoSwap: it adds
+the stand-ins in testnet/ (price pool, halt switch, TGNS token), points the
+markets realm's two GnoSwap imports at them, and shortens the timelock to
+10 minutes. A mainnet build refuses to contain any of that.
+
 The output tree is then deployed with deploy_tree.py.
 """
 import argparse, hashlib, os, re, shutil, subprocess, sys
 
 PKGS = ["p/wmath", "p/irm", "p/market", "p/tickprice", "r/markets"]
+TESTNET_PKGS = ["testnet/pool", "testnet/halt", "testnet/tgns"]
+GNOSWAP_POOL = "gno.land/r/gnoswap/pool"
+GNOSWAP_HALT = "gno.land/r/gnoswap/halt/v1"
+TESTNET_DELAY = "600 // TESTNET BUILD ONLY (mainnet: 24 h / 48 h)"
 TEST_ADMIN = "g1v3jkv6tnw45hgttpv3kkjmjlta047h6l7h2m6v"
 FORBIDDEN = ["REHEARSAL", "StubSet", "testtokens", TEST_ADMIN]
 ADDR_RE = re.compile(r"^g1[02-9ac-hj-np-z]{38}$")
@@ -27,6 +36,7 @@ def main():
     ap.add_argument("--deployer", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--commit", required=True, help="the audited commit; HEAD must equal it")
+    ap.add_argument("--network", choices=["mainnet", "onyx"], default="mainnet")
     a = ap.parse_args()
     if not ADDR_RE.match(a.deployer):
         sys.exit(f"not a g1 address: {a.deployer}")
@@ -44,34 +54,49 @@ def main():
     for name, value in (("MinDelay", "24 * 3600"), ("LaunchDelay", "48 * 3600"), ("MaxDelay", "30 * 24 * 3600")):
         if not re.search(rf"^\t{name}\s+int64 = {re.escape(value)}\s*$", admin, re.M):
             sys.exit(f"refusing to build: {name} is not {value}")
+    testnet = a.network != "mainnet"
 
     def ns(text):
         text = re.sub(r"gno\.land/([pr])/deloan/", rf"gno.land/\1/{a.deployer}/deloan/", text)
         return re.sub(r"\(/r/deloan/", f"(/r/{a.deployer}/deloan/", text)
 
-    for pkg in PKGS:
-        kind, name = pkg.split("/")
+    def testnet_rewrite(text):
+        # Imports first, while still in the placeholder namespace.
+        text = text.replace(f'"{GNOSWAP_HALT}"', '"gno.land/r/deloan/testnet/halt"')
+        text = text.replace(f'"{GNOSWAP_POOL}"', '"gno.land/r/deloan/testnet/pool"')
+        text = re.sub(r"^(\tMinDelay +int64 = ).*$", rf"\g<1>{TESTNET_DELAY}", text, flags=re.M)
+        text = re.sub(r"^(\tLaunchDelay int64 = ).*$", rf"\g<1>{TESTNET_DELAY}", text, flags=re.M)
+        return text
+
+    for pkg in PKGS + (TESTNET_PKGS if testnet else []):
+        parts = pkg.split("/")
+        kind, name = ("r", "/".join(parts)) if parts[0] == "testnet" else (parts[0], parts[1])
         dst = os.path.join(a.out, kind, a.deployer, "deloan", name)
         os.makedirs(dst)
         for f in sorted(os.listdir(os.path.join(src, pkg))):
             if f.endswith("_test.gno") or not (f.endswith(".gno") or f == "gnomod.toml"):
                 continue
-            text = ns(open(os.path.join(src, pkg, f)).read())
-            if pkg == "r/markets" and f == "config.gno":
-                text = text.replace(TEST_ADMIN, a.deployer)
+            text = open(os.path.join(src, pkg, f)).read()
+            if testnet:
+                text = testnet_rewrite(text)
+            text = ns(text).replace(TEST_ADMIN, a.deployer)
             open(os.path.join(dst, f), "w").write(text)
 
+    forbidden = FORBIDDEN if testnet else FORBIDDEN + ["TESTNET", "/testnet/"]
     bad = []
     for root, _, files in os.walk(a.out):
         for f in files:
             text = open(os.path.join(root, f)).read()
-            bad += [f"{os.path.join(root, f)}: {w}" for w in FORBIDDEN if w in text]
+            bad += [f"{os.path.join(root, f)}: {w}" for w in forbidden if w in text]
+            if testnet and (GNOSWAP_POOL in text or GNOSWAP_HALT in text):
+                bad.append(f"{os.path.join(root, f)}: GnoSwap import left in a testnet build")
             if "gno.land/p/deloan/" in text or "gno.land/r/deloan/" in text:
                 bad.append(f"{os.path.join(root, f)}: placeholder namespace left")
     if bad:
         shutil.rmtree(a.out)
         sys.exit("refusing to build:\n  " + "\n  ".join(bad))
-    print(f"built {len(PKGS)} packages for {a.deployer} from {head[:10]} in {a.out}")
+    n = len(PKGS) + (len(TESTNET_PKGS) if testnet else 0)
+    print(f"built {n} packages ({a.network}) for {a.deployer} from {head[:10]} in {a.out}")
     for root, _, files in sorted(os.walk(a.out)):
         for f in sorted(files):
             p = os.path.join(root, f)

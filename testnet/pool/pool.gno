@@ -1,0 +1,151 @@
+// Package pool is a TESTNET-ONLY stand-in for GnoSwap's pool proxy, for
+// chains where GnoSwap is not deployed (onyx-1 at launch). It serves the
+// exact read API the markets realm uses (ExistsPoolPath, Observe,
+// GetSlot0Tick, GetSlot0, GetImplementationPackagePath) with a real
+// time-weighted average: every price the owner sets is recorded with its
+// block time, and Observe integrates the tick over time exactly as a pool's
+// accumulator would. So the TWAP lags a price move the way GnoSwap's does.
+//
+// Only the owner can set prices. Never deploy this on mainnet; the release
+// build only includes it for testnet builds.
+package pool
+
+import (
+	"errors"
+	"time"
+
+	"gno.land/p/nt/avl/v0"
+)
+
+// owner is rewritten to the deployer by the testnet build.
+const owner = address("g1v3jkv6tnw45hgttpv3kkjmjlta047h6l7h2m6v")
+
+// implPath is what GetImplementationPackagePath reports; the markets realm
+// pins it. Rewritten with the namespace.
+const implPath = "gno.land/r/deloan/testnet/pool"
+
+const maxPoints = 2000 // price history kept per pool (oldest dropped)
+
+type point struct {
+	t    int64 // unix seconds the tick took effect
+	tick int32
+}
+
+type state struct {
+	points []point
+	card   uint16
+}
+
+var pools = avl.NewTree()
+
+func mustOwner(cur realm) {
+	if cur.Previous().Address() != owner {
+		panic("testnet pool: only the owner sets prices")
+	}
+}
+
+// CreatePool starts a pool at tick. Owner only.
+func CreatePool(cur realm, poolPath string, tick int32) {
+	mustOwner(cur)
+	if pools.Has(poolPath) {
+		panic("testnet pool: exists")
+	}
+	pools.Set(poolPath, &state{points: []point{{time.Now().Unix(), tick}}, card: 65535})
+}
+
+// SetTick moves the price from now on. Owner only.
+func SetTick(cur realm, poolPath string, tick int32) {
+	mustOwner(cur)
+	s := mustGet(poolPath)
+	now := time.Now().Unix()
+	last := &s.points[len(s.points)-1]
+	if last.t == now {
+		last.tick = tick
+		return
+	}
+	s.points = append(s.points, point{now, tick})
+	if len(s.points) > maxPoints {
+		s.points = s.points[len(s.points)-maxPoints:]
+	}
+}
+
+// SetCardinality lets tests exercise the markets' observation floor. Owner only.
+func SetCardinality(cur realm, poolPath string, card uint16) {
+	mustOwner(cur)
+	mustGet(poolPath).card = card
+}
+
+func get(poolPath string) *state {
+	v := pools.Get(poolPath)
+	if v == nil {
+		return nil
+	}
+	return v.(*state)
+}
+
+func mustGet(poolPath string) *state {
+	s := get(poolPath)
+	if s == nil {
+		panic("testnet pool: not found")
+	}
+	return s
+}
+
+// ---- GnoSwap-compatible read API ----
+
+func ExistsPoolPath(poolPath string) bool { return get(poolPath) != nil }
+
+func GetImplementationPackagePath() string { return implPath }
+
+// Slot0 mirrors the one method the markets realm reads from GnoSwap's Slot0.
+type Slot0 struct{ observationCardinality uint16 }
+
+func (s *Slot0) ObservationCardinality() uint16 { return s.observationCardinality }
+
+func GetSlot0(poolPath string) Slot0 { return Slot0{observationCardinality: mustGet(poolPath).card} }
+
+func GetSlot0Tick(poolPath string) (int32, error) {
+	s := get(poolPath)
+	if s == nil {
+		return 0, errors.New("pool not found")
+	}
+	return s.points[len(s.points)-1].tick, nil
+}
+
+// Observe returns tick cumulatives at now - secondsAgo for each entry, like
+// GnoSwap's Observe. It errors (as the real pool does with "OLD") when asked
+// for a time before the recorded history.
+func Observe(poolPath string, secondsAgos []uint32) ([]int64, []string, error) {
+	s := get(poolPath)
+	if s == nil {
+		return nil, nil, errors.New("pool not found")
+	}
+	now := time.Now().Unix()
+	cums := make([]int64, len(secondsAgos))
+	spl := make([]string, len(secondsAgos))
+	for i, ago := range secondsAgos {
+		at := now - int64(ago)
+		if at < s.points[0].t {
+			return nil, nil, errors.New("OLD")
+		}
+		cums[i] = cumulative(s.points, at)
+		spl[i] = "0"
+	}
+	return cums, spl, nil
+}
+
+// cumulative integrates tick over time from the first point up to `at`.
+func cumulative(points []point, at int64) int64 {
+	var acc int64
+	for i, p := range points {
+		if p.t >= at {
+			break
+		}
+		end := at
+		if i+1 < len(points) && points[i+1].t < at {
+			end = points[i+1].t
+		}
+		acc += int64(p.tick) * (end - p.t)
+	}
+	return acc
+}
