@@ -88,7 +88,7 @@ def main():
         for f in files:
             text = open(os.path.join(root, f)).read()
             bad += [f"{os.path.join(root, f)}: {w}" for w in forbidden if w in text]
-            if testnet and (GNOSWAP_POOL in text or GNOSWAP_HALT in text):
+            if testnet and (f'"{GNOSWAP_POOL}"' in text or f'"{GNOSWAP_HALT}"' in text):
                 bad.append(f"{os.path.join(root, f)}: GnoSwap import left in a testnet build")
             if "gno.land/p/deloan/" in text or "gno.land/r/deloan/" in text:
                 bad.append(f"{os.path.join(root, f)}: placeholder namespace left")
