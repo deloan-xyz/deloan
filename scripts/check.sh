@@ -27,7 +27,8 @@ PKGS=(p/wmath p/irm p/market p/tickprice r/markets)   # dependency order
 # linted and tested like the rest. src:dest-under-examples.
 TESTNET=(testnet/pool:gno.land/r/deloan/testnet/pool
          testnet/halt:gno.land/r/deloan/testnet/halt
-         testnet/tgns:gno.land/r/deloan/testnet/tgns)
+         testnet/tgns:gno.land/r/deloan/testnet/tgns
+         testnet/season:gno.land/r/deloan/testnet/season)
 
 # Test-only stubs, staged but never deployed: a stand-in for GnoSwap's pool
 # realm at its real path, and two mintable GRC20s. src:dest-under-examples.

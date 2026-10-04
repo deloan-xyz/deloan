@@ -22,7 +22,7 @@ The output tree is then deployed with deploy_tree.py.
 import argparse, hashlib, os, re, shutil, subprocess, sys
 
 PKGS = ["p/wmath", "p/irm", "p/market", "p/tickprice", "r/markets"]
-TESTNET_PKGS = ["testnet/pool", "testnet/halt", "testnet/tgns"]
+TESTNET_PKGS = ["testnet/pool", "testnet/halt", "testnet/tgns", "testnet/season"]
 GNOSWAP_POOL = "gno.land/r/gnoswap/pool"
 GNOSWAP_HALT = "gno.land/r/gnoswap/halt/v1"
 TESTNET_DELAY = "600 // TESTNET BUILD ONLY (mainnet: 24 h / 48 h)"
