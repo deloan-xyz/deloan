@@ -11,7 +11,7 @@ Code in `sim/`; reproduce with `python3 sim/scenarios.py all`. Raw grid in
 | MaxLTV / LLTV / bonus | 40% / 55% / 10% | 40% / 55% / 10% |
 | Close factor / reserve | 50% / 10% | 50% / 10% |
 | TWAP window / deviation gate | 1800 s / 200 ticks | 1800 s / 200 ticks |
-| Borrow cap | 250,000 GNS | 35,000 GNOT |
+| Borrow cap | 225,000 GNS | 35,000 GNOT |
 | Supply cap | 500,000 GNS | 100,000 GNOT |
 | Collateral cap | 250,000 GNOT | 600,000 GNS |
 | Rate curve | 2% base, +5% to an 80% kink, then +300% | same |
@@ -26,7 +26,7 @@ of debt:
 | -75%, market 2 | 29.3 | 28.5 | 28.4 | 0.00 |
 
 The worst case (a 75% crash inside an hour at a full borrow cap) is about
-76k GNS in market 1. That tail is the risk being accepted at launch; the caps
+68k GNS in market 1. That tail is the risk being accepted at launch; the caps
 are what keep it that size.
 
 Launch checklist items that come from the results:
@@ -114,7 +114,10 @@ The risk parameters barely move these thresholds; pool depth and fees set
 them. **Caps are the defence.** An attacker who owns most of the in-range
 liquidity earns the pool fee back and pays only the router fee, which cuts
 the thresholds about threefold (m1 about 530k GNS, m2 about 77k GNOT). The
-recommended borrow caps sit at or below half of that worst case (m1 266k, m2 38.5k GNOT).
+recommended borrow caps sit below half of that worst case. Watched on mainnet
+from 2026-09-29 to 2026-10-04 (484 readings), half the worst case ranged
+244k to 270k GNS for market 1 and 38.5k to 50k GNOT for market 2, so market 1's
+cap was lowered from 250k to 225k GNS to sit clear of normal liquidity moves.
 
 Longer TWAP windows do not raise this cost while nobody arbitrages; they only
 help once arbitrageurs exist.

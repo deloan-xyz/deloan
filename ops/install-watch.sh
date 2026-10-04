@@ -27,7 +27,7 @@ StateDirectory=deloan-watch
 EnvironmentFile=/etc/deloan/notify.env
 Environment=RPC=${WATCH_RPC:-https://rpc.gno.land}
 Environment=STATE_DIR=/var/lib/deloan-watch
-Environment=CAP_M1_GNS=250000
+Environment=CAP_M1_GNS=225000
 Environment=CAP_M2_GNOT=35000
 Environment=LAUNCHED=0
 ExecStart=/usr/bin/python3 $DST/depthwatch.py

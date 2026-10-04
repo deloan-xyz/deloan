@@ -17,13 +17,18 @@ must be watched:
      the TWAP keeps answering: pause the markets.)
   4. Can the watcher read the chain at all? (Alerts after 3 failures.)
 
+Depth problems count only after two low readings in a row (30 min): a
+manipulation needs the pool to stay thin for a whole TWAP window, and LPs
+moving positions makes single readings dip. Before LAUNCHED=1 the caps are
+planned ones, and depth alerts say so instead of asking for a freeze.
+
 Alerts go out when the set of problems changes, as a reminder every 24 h
 while a problem lasts, and once when everything is back to normal. Every
 reading is appended to $STATE_DIR/depth.jsonl as evidence for the phase gates.
 
 Environment (defaults in brackets):
   RPC [https://rpc.gno.land]  STATE_DIR [/var/lib/deloan-watch]
-  CAP_M1_GNS [250000]  CAP_M2_GNOT [35000]  (planned or live borrow caps)
+  CAP_M1_GNS [225000]  CAP_M2_GNOT [35000]  (planned or live borrow caps)
   LAUNCHED [0]  MIN_CARDINALITY [1860]  POOL_IMPL [gno.land/r/gnoswap/pool/v1]
   TG_BOT_TOKEN, TG_CHAT_ID, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
   SMTP_TO, SMTP_CC (from /etc/deloan/notify.env)
@@ -42,7 +47,7 @@ from v3pool import Pool                       # noqa: E402
 
 RPC = os.environ.get("RPC", "https://rpc.gno.land")
 STATE_DIR = os.environ.get("STATE_DIR", "/var/lib/deloan-watch")
-CAP_M1 = float(os.environ.get("CAP_M1_GNS", "250000"))
+CAP_M1 = float(os.environ.get("CAP_M1_GNS", "225000"))
 CAP_M2 = float(os.environ.get("CAP_M2_GNOT", "35000"))
 LAUNCHED = os.environ.get("LAUNCHED", "0") == "1"
 MIN_CARD = int(os.environ.get("MIN_CARDINALITY", "1860"))  # the realm requires window + 60 (1800 s window)
@@ -79,15 +84,17 @@ def problems(r):
         out.append(("halted", "GnoSwap has halted its pools or router.",
                     "Markets refuse price-dependent actions while this lasts. Nothing to do "
                     "unless it persists; then consider Freeze so no one is surprised."))
-    if r["safe_cap_m1_gns"] < CAP_M1:
-        out.append(("depth_m1", f"Pool too shallow for market 1: safe borrow cap {r['safe_cap_m1_gns']:,} GNS "
-                                f"< cap {CAP_M1:,.0f} GNS.",
-                    "A price-manipulation liquidation could now pay. Freeze market 1 and queue a "
-                    "lower borrow cap (QueueSetParams)."))
-    if r["safe_cap_m2_gnot"] < CAP_M2:
-        out.append(("depth_m2", f"Pool too shallow for market 2: safe borrow cap {r['safe_cap_m2_gnot']:,} GNOT "
-                                f"< cap {CAP_M2:,.0f} GNOT.",
-                    "Freeze market 2 and queue a lower borrow cap (QueueSetParams)."))
+    if r["safe_cap_m1_gns"] < CAP_M1 and prev_low("depth_m1"):
+        out.append(("depth_m1", f"Pool too shallow for {'' if LAUNCHED else 'the planned '}market 1 cap: safe borrow cap "
+                                f"{r['safe_cap_m1_gns']:,} GNS < {CAP_M1:,.0f} GNS for two readings in a row.",
+                    "A price-manipulation liquidation could now pay. Freeze market 1 and queue a lower borrow cap "
+                    "(QueueSetParams)." if LAUNCHED else
+                    "No market is live, so nothing to do now. If this keeps happening, lower the planned cap."))
+    if r["safe_cap_m2_gnot"] < CAP_M2 and prev_low("depth_m2"):
+        out.append(("depth_m2", f"Pool too shallow for {'' if LAUNCHED else 'the planned '}market 2 cap: safe borrow cap "
+                                f"{r['safe_cap_m2_gnot']:,} GNOT < {CAP_M2:,.0f} GNOT for two readings in a row.",
+                    "Freeze market 2 and queue a lower borrow cap (QueueSetParams)." if LAUNCHED else
+                    "No market is live, so nothing to do now. If this keeps happening, lower the planned cap."))
     if r["impl"] != POOL_IMPL:
         out.append(("impl", f"GnoSwap switched the pool implementation to {r['impl']} (pinned: {POOL_IMPL}).",
                     "The markets refuse price until re-approved. Read the new code; if it is fine, "
@@ -109,6 +116,11 @@ _STATE = {}
 
 def prev_locked():
     return _STATE.get("last_unlocked") is False
+
+
+def prev_low(key):
+    """True if the previous reading was already below the cap for this check."""
+    return key in _STATE.get("low", [])
 
 
 def load_state():
@@ -204,7 +216,7 @@ def main():
         lines = []
         for _, what, todo in probs:
             lines += [what, "Next: " + todo, ""]
-        send("Deloan watch: " + ("reminder, still " if not changed else "") +
+        send("Deloan watch" + ("" if LAUNCHED else " (pre-launch)") + ": " + ("reminder, still " if not changed else "") +
              f"{len(probs)} problem{'s' if len(probs) > 1 else ''}", lines + [summary(r)])
         st["last_alert"] = now
     elif not probs and st.get("problems"):
@@ -212,6 +224,8 @@ def main():
         st["last_alert"] = now
     st["problems"] = keys
     st["last_unlocked"] = r["unlocked"]
+    st["low"] = [k for k, below in (("depth_m1", r["safe_cap_m1_gns"] < CAP_M1),
+                                    ("depth_m2", r["safe_cap_m2_gnot"] < CAP_M2)) if below]
     save_state(st)
     print(summary(r) + (" PROBLEMS: " + ",".join(keys) if keys else " OK"))
     return 0
