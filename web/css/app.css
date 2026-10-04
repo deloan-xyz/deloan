@@ -109,6 +109,22 @@ h3 { font-size: 15px; font-weight: 600; }
 .faucet-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .faucet .note { width: 100%; margin-top: 0; }
 
+/* season */
+.mint-steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 4px; }
+.mint-step { border: 2px solid var(--line); border-radius: var(--radius-sm); padding: 12px 8px; text-align: center; }
+.mint-step.got { border-color: var(--good); background: var(--good-soft); }
+.mint-step.here { box-shadow: 0 0 0 3px var(--good-soft); }
+.mint-badges { font-size: 12px; font-weight: 600; color: var(--muted); }
+.mint-n { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.mint-label { font-size: 12px; color: var(--muted); }
+.badge-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); gap: 12px; margin-top: 16px; }
+.badge-card { display: flex; gap: 14px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
+.badge-card.got { border-color: var(--good); }
+.badge-icon { flex: none; width: 44px; height: 44px; border-radius: 12px; display: grid; place-items: center; font-size: 22px; background: var(--surface-2); filter: grayscale(1); opacity: .7; }
+.badge-card.got .badge-icon { background: var(--good-soft); filter: none; opacity: 1; }
+.badge-name { font-weight: 640; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+tr.me td { background: var(--accent-soft); }
+
 /* market cards */
 .markets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; }
 .mcard { padding: 20px; display: flex; flex-direction: column; gap: 18px; color: var(--text); transition: border-color .15s; }
@@ -206,7 +222,8 @@ td.r, th.r { text-align: right; }
 @media (max-width: 600px) {
   .top-inner { flex-wrap: wrap; gap: 10px 12px; }
   .nav { order: 3; width: 100%; overflow-x: auto; }
-  .nav a { padding: 6px 10px; }
+  .nav a { padding: 6px 8px; font-size: 14px; }
+  .nav { gap: 2px; }
   #net-badge { display: none; }
   .page { padding-top: 20px; }
   h1 { font-size: 22px; }

@@ -46,6 +46,14 @@ export class Chain {
     return JSON.parse(await this.evalString(expr));
   }
 
+  // Same as json(), for an expression on another realm.
+  async jsonAt(realm, expr) {
+    const out = await this.abci("vm/qeval", `${realm}.${expr}`);
+    const m = out.match(/^\("([\s\S]*)" string\)/);
+    if (!m) throw new ChainError("unexpected result", out);
+    return JSON.parse(JSON.parse(`"${m[1]}"`));
+  }
+
   async nativeBalance(addr) {
     const out = await this.abci(`bank/balances/${addr}`, "");
     const m = out.match(/(\d+)ugnot/);

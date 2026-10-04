@@ -8,13 +8,14 @@ const net = pickNetwork();
 // Preview-only headless test shim (web/dev/mock-adena.js); never on mainnet.
 if (net.chainId === "dev" && new URLSearchParams(location.search).get("mock")) await import("../dev/mock-adena.js");
 const chain = new Chain(net);
-const wallet = new Wallet(net, () => { refreshUser().then(render); });
+const wallet = new Wallet(net, () => { Promise.all([refreshUser(), refreshSeason()]).then(render); });
 const $ = (s) => document.querySelector(s);
 
 const state = {
   markets: null, admin: null, error: null,
   positions: {}, tokens: {}, native: 0n,
   liq: {}, panel: { tab: "supply", text: "" }, busy: false,
+  season: null, holder: null,
 };
 
 const GAS_RESERVE = 2_000_000n; // keep 2 GNOT for fees when spending native GNOT
@@ -63,10 +64,21 @@ async function refreshLiquidations() {
   state.liq = out;
 }
 
+async function refreshSeason() {
+  if (!net.season) return;
+  try {
+    state.season = await chain.jsonAt(net.season, "SeasonJSON(20)");
+    state.holder = wallet.address && !wallet.wrongNetwork ? await chain.jsonAt(net.season, `HolderJSON("${wallet.address}")`) : null;
+  } catch (e) {
+    state.season = { error: e.message };
+  }
+}
+
 async function refreshAll() {
   await refreshMarkets();
   await refreshUser();
   if (route().name === "liquidations") await refreshLiquidations();
+  if (route().name === "season") await refreshSeason();
   render();
 }
 
@@ -406,6 +418,56 @@ function duration(sec) {
   return `${sec} seconds`;
 }
 
+// ---------- Season (testnet only) ----------
+// Plain symbols every font has: emoji render as empty boxes on some devices.
+const BADGE_ICON = { explorer: "◎", survivor: "☂", liquidator: "⚡", bughunter: "⚑" };
+const BADGE_GO = { explorer: ["#/", "Open the markets"], survivor: [null, "Hold a loan through the next storm"], liquidator: ["#/liquidations", "Find positions to liquidate"], bughunter: [null, "Report a reproducible bug"] };
+
+function viewSeason() {
+  const s = state.season;
+  if (!s) return loading();
+  if (s.error) return `<div class="card empty">Season data unavailable: ${esc(s.error)}</div>`;
+  const held = new Set((state.holder?.awards || []).map((a) => a.badge));
+  const reasons = Object.fromEntries((state.holder?.awards || []).map((a) => [a.badge, a.reason]));
+  const n = held.size;
+  const steps = [1, 2, 3, 4].map((k) => `<div class="mint-step${n >= k ? " got" : ""}${n === k ? " here" : ""}">
+      <div class="mint-badges">${k === 4 ? "All 4" : k} badge${k === 1 ? "" : "s"}</div>
+      <div class="mint-n">${s.mints[k]}</div><div class="mint-label">free mint${s.mints[k] === 1 ? "" : "s"}</div></div>`).join("");
+  const badges = s.badges.map((b) => {
+    const got = held.has(b.id);
+    const [href, cta] = BADGE_GO[b.id] || [null, ""];
+    return `<div class="badge-card${got ? " got" : ""}">
+      <div class="badge-icon" aria-hidden="true">${BADGE_ICON[b.id] || "★"}</div>
+      <div><div class="badge-name">${esc(b.name)} ${got ? `<span class="badge good">Earned</span>` : ""}</div>
+      <div class="muted">${esc(b.how)}</div>
+      ${got ? `<div class="note">${esc(reasons[b.id] || "")}</div>` : (href ? `<a class="note" href="${href}">${esc(cta)} →</a>` : `<div class="note">${esc(cta)}</div>`)}</div>
+    </div>`;
+  }).join("");
+  const now = Math.floor(Date.now() / 1000);
+  const storms = s.storms.length ? s.storms.slice().sort((a, b) => a.start - b.start).map((st) => {
+    const status = now < st.start ? `<span class="badge accent">${countdown(st.start)}</span>`
+      : now <= st.end ? `<span class="badge bad">Live now</span>` : `<span class="badge">Finished</span>`;
+    return `<tr><td>${when(st.start)}</td><td>${esc(st.title)}</td><td class="r">${status}</td></tr>`;
+  }).join("") : "";
+  const board = s.leaderboard.length ? s.leaderboard.map((r, i) => `<tr${r.address === wallet.address ? ' class="me"' : ""}>
+      <td>${i + 1}</td><td class="mono">${esc(short(r.address))}</td>
+      <td>${r.badges.split(",").filter(Boolean).map((b) => `<span title="${esc(b)}">${BADGE_ICON[b] || "★"}</span>`).join(" ")}</td>
+      <td class="r">${r.mints}</td></tr>`).join("") : "";
+  return `<div class="page-head"><div><h1>Testnet season</h1>
+    <p>Earn badges by using Deloan on testnet. Each badge counts toward free mints of the Founding Member NFT on mainnet.</p></div></div>
+    ${s.finalized ? `<div class="banner" style="margin:0 0 16px;width:100%">The season has ended. Badges and free mints are final.</div>` : ""}
+    <div class="card card-pad"><div class="section-title"><h2>Free mints</h2>${wallet.address ? `<span class="muted">You have ${n} badge${n === 1 ? "" : "s"}: <b>${s.mints[n]}</b> free mint${s.mints[n] === 1 ? "" : "s"}</span>` : `<button class="btn btn-sm btn-primary" data-act="connect">Connect to see yours</button>`}</div>
+      <div class="mint-steps">${steps}</div>
+      <p class="note">The Founding Member NFT carries rights, not income: a signal vote on what Deloan does next, early access to new markets, and a place on the founders page.</p></div>
+    <div class="badge-grid">${badges}</div>
+    <div class="grid-2" style="margin-top:16px">
+      <div class="card"><div class="card-pad"><h2>Storms</h2><p class="muted" style="margin:6px 0 0">Announced price crashes. Keep your loan healthy to earn Storm Survivor; liquidate the ones who don't.</p></div>
+        ${storms ? `<div class="table-wrap"><table><tbody>${storms}</tbody></table></div>` : `<div class="empty">No storm announced yet.</div>`}</div>
+      <div class="card"><div class="card-pad"><h2>Leaderboard</h2><p class="muted" style="margin:6px 0 0">${s.holders} address${s.holders === 1 ? "" : "es"} with badges.</p></div>
+        ${board ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Address</th><th>Badges</th><th class="r">Mints</th></tr></thead><tbody>${board}</tbody></table></div>` : `<div class="empty">No badges yet. Be first.</div>`}</div>
+    </div>`;
+}
+
 function loading(lines = 4) {
   return `<div class="card card-pad">${Array.from({ length: lines }, (_, i) => `<div class="skel" style="height:16px;margin:10px 0;width:${90 - i * 12}%">.</div>`).join("")}</div>`;
 }
@@ -418,6 +480,7 @@ function route() {
   if (a === "market" && b) return { name: "market", id: b };
   if (a === "liquidations") return { name: "liquidations" };
   if (a === "governance") return { name: "governance" };
+  if (a === "season" && net.season) return { name: "season" };
   return { name: "markets" };
 }
 
@@ -433,6 +496,7 @@ function render() {
     : r.name === "market" ? viewMarket(r.id)
     : r.name === "liquidations" ? viewLiquidations()
     : r.name === "governance" ? viewGovernance()
+    : r.name === "season" ? viewSeason()
     : viewMarkets();
   $("#app").innerHTML = html;
 
@@ -444,6 +508,7 @@ function render() {
 }
 
 function renderHeader() {
+  $("#nav-season").hidden = !net.season;
   $("#net-badge").textContent = net.name;
   $("#net-badge").className = `badge ${net.key === "mainnet" ? "good" : "accent"}`;
   const c = $("#connect");
@@ -552,6 +617,7 @@ window.addEventListener("hashchange", async () => {
   render();
   window.scrollTo(0, 0);
   if (route().name === "liquidations") { await refreshLiquidations(); render(); }
+  if (route().name === "season") { await refreshSeason(); render(); }
 });
 
 // Reconnect silently if this site was approved before.

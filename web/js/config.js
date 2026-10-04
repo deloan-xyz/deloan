@@ -27,6 +27,7 @@ export const NETWORKS = {
     testnet: true,
     adenaNetwork: true,
     faucets: { ...testnetFaucets, gnot: "https://faucet.onyx.testnets.gno.land" },
+    season: `${testnetBase}/testnet/season`,
   },
   // The onyx build rehearsed on the private preview chain.
   "preview-onyx": {
@@ -39,6 +40,7 @@ export const NETWORKS = {
     testnet: true,
     adenaNetwork: true,
     faucets: testnetFaucets,
+    season: `${testnetBase}/testnet/season`,
   },
   preview: {
     name: "Preview (rehearsal chain)",
