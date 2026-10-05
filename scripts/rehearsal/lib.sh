@@ -8,8 +8,8 @@ POOLP="$WUGNOT:$GNS:3000"
 POOL_ADDR=g1dexaf6aqkkyr9yfy9d5up69lsn7ra80af34g5v
 POS_ADDR=g1y3uyaa63sjxvah2cx3c2usavwvx97kl8m2v7ye
 ROUTER_ADDR=g1vc883gshu5z7ytk5cdynhc8c2dh67pdp4cszkp
-MKT_ADDR=g1xskf8a02tuzdrz86nxk27n2q9kphgfj2nfqxrs
 MKT=gno.land/r/deloan/markets
+MKT_ADDR=$(python3 "$(dirname "${BASH_SOURCE[0]}")/../pkgaddr.py" $MKT | cut -d" " -f1)
 # Throwaway keys live in $R/keys (created by setup.sh); never real keys.
 addr_of() { $GK list -home $R/keys 2>/dev/null | sed -n "s/^[0-9]*\. $1 (local) - addr: \(g1[a-z0-9]*\).*/\1/p"; }
 RADMIN=$(addr_of radmin); ALICE=$(addr_of alice); BOB=$(addr_of bob); LIQ=$(addr_of liq)
