@@ -102,7 +102,6 @@ func TestThirdPassOwnershipTransferCarriesGuardian(cur realm, t *testing.T) {
 	// Leave the realm usable for later tests.
 	testing.SetRealm(testing.NewUserRealm(tpNewOwn))
 	RevokeGuardian(cross(cur))
-	Unpause(cross(cur), id)
 }
 
 // FINDING (informational): views.u64 guards with IsUint64 but returns int64, so

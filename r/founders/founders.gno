@@ -42,8 +42,13 @@ var (
 	owned     = avl.NewTree() // address + "/" + padded id -> true
 	balances  = avl.NewTree() // address -> int
 	granted   int             // sum of allowances
-	nextID    uint64 = 1
+	nextID    uint64          = 1
 	sealed    bool
+
+	// NFTs minted in the current second, so governance can leave out of a
+	// snapshot the NFTs that cannot vote on a proposal opened this second.
+	lastMintAt   int64
+	mintedAtLast int
 )
 
 func pad(id uint64) string {
@@ -82,9 +87,12 @@ func LoadAllowlist(cur realm, csv string) int {
 		if len(parts) != 2 {
 			panic("founders: bad line " + line)
 		}
-		addr := address(strings.TrimSpace(parts[0]))
+		raw := strings.TrimSpace(parts[0])
+		addr := address(raw)
 		mints, err := strconv.Atoi(strings.TrimSpace(parts[1]))
-		if !addr.IsValid() || err != nil || mints < 0 || mints > MaxPerAddress {
+		// Lower case only: an upper-case spelling of the same address is
+		// also valid bech32 and would be a second allowlist entry.
+		if raw != strings.ToLower(raw) || !addr.IsValid() || err != nil || mints < 0 || mints > MaxPerAddress {
 			panic("founders: bad line " + line)
 		}
 		if mints < getInt(claimed, addr.String()) {
@@ -122,6 +130,10 @@ func Claim(cur realm, n int) []uint64 {
 		ids = append(ids, id)
 		chain.Emit("Transfer", "from", "", "to", caller.String(), "id", strconv.FormatUint(id, 10))
 	}
+	if lastMintAt != now {
+		lastMintAt, mintedAtLast = now, 0
+	}
+	mintedAtLast += n
 	claimed.Set(caller.String(), getInt(claimed, caller.String())+n)
 	balances.Set(caller.String(), getInt(balances, caller.String())+n)
 	return ids
@@ -159,8 +171,17 @@ func OwnerOf(id uint64) address  { return mustGet(id).Owner }
 func MintedAt(id uint64) int64   { return mustGet(id).MintedAt }
 func BalanceOf(addr address) int { return getInt(balances, addr.String()) }
 func TotalSupply() int           { return int(nextID - 1) }
-func Granted() int               { return granted }
-func IsSealed() bool             { return sealed }
+
+// SupplyBefore is the number of NFTs minted before time t, for t no earlier
+// than the latest mint (governance asks with t = now).
+func SupplyBefore(t int64) int {
+	if t <= lastMintAt {
+		return TotalSupply() - mintedAtLast
+	}
+	return TotalSupply()
+}
+func Granted() int   { return granted }
+func IsSealed() bool { return sealed }
 
 // ClaimableOf is how many free NFTs addr can still claim.
 func ClaimableOf(addr address) int {

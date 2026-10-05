@@ -185,5 +185,5 @@ func q(s string) string {
 
 // md keeps user titles from breaking the page's Markdown.
 func md(s string) string {
-	return strings.NewReplacer("[", "(", "]", ")", "<", "", ">", "", "`", "'", "|", "/", "\n", " ").Replace(s)
+	return strings.NewReplacer("[", "(", "]", ")", "<", "", ">", "", "`", "'", "|", "/", "\n", " ", "\r", " ", "\t", " ").Replace(s)
 }

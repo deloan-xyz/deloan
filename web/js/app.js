@@ -572,7 +572,7 @@ function powerCard() {
       <button class="btn" data-act="gov-lock" ${canLock && !state.busy ? "" : "disabled"}>Lock</button>
       ${BigInt(v.locked) > 0n ? `<button class="btn" data-act="gov-unlock" ${lockedUntil || state.busy ? "disabled" : ""}>Unlock all</button>` : ""}
     </div>
-    <p class="note">NFTs and locked tokens vote only on proposals opened after they were minted or locked; adding to a lock restarts its clock. Tokens that voted stay locked until that vote closes.</p>
+    <p class="note">${g.holder && !g.holder.sealed ? "NFTs start voting once the founders list is sealed. " : ""}NFTs and locked tokens vote only on proposals opened after they were minted or locked; adding to a lock restarts its clock. Tokens that voted stay locked until that vote closes. One open proposal per person.</p>
   </div>`;
 }
 
@@ -685,7 +685,7 @@ function viewDao() {
     <div class="grid-2 gov-top">${powerCard()}${proposeForm() || `<div class="card card-pad"><h2>How a decision is made</h2><div class="explain">
       <p><b>1. Propose.</b> Anyone holding a Founding NFT or enough locked ${esc(c.tokenSymbol)} opens a proposal.</p>
       <p><b>2. Vote.</b> NFTs and locked tokens that existed when it opened vote yes, no or abstain. Each counts once.</p>
-      <p><b>3. Count.</b> Each side's share of its voting power, weighted ${nftPct}/${100 - nftPct}. Yes must beat no, with ${Number(c.quorumBps) / 100}% turnout.</p>
+      <p><b>3. Count.</b> Each side's share of its voting power, weighted ${nftPct}/${100 - nftPct}; the token side counts at least 10% of the supply, so a small lock cannot speak for it. Yes must beat no, with ${Number(c.quorumBps) / 100}% turnout. Rule changes need two thirds and a majority on both sides.</p>
       <p><b>4. Apply.</b> Anyone executes it; risk changes wait out the timelock in public first.</p></div></div>`}</div>
     <h2 style="margin:28px 0 12px">Proposals</h2>
     <div class="stack">${props}</div>`;

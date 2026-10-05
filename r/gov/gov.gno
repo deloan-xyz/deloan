@@ -14,9 +14,15 @@
 //     and stay locked until every proposal they voted on has closed, so the
 //     same tokens cannot vote twice.
 //  3. Each side's result is a share of that side's voting power, weighted
-//     30/70. A proposal passes when weighted turnout reaches the quorum and
-//     yes beats no; changes to roles, the timelock, the weights or these
-//     rules need two thirds of the decisive vote.
+//     30/70. The token side's power is what was locked, but never less than
+//     TokenFloorBps of the token's supply, so a few tokens locked at the
+//     right moment cannot speak for the whole side. A proposal passes when
+//     weighted turnout reaches the quorum and yes beats no; changes to
+//     roles, the timelock, the weights or these rules need two thirds of the
+//     decisive vote AND a majority on each side.
+//
+// NFTs vote only once the founders allowlist is sealed, so nobody can mint
+// votes for themselves. Each proposer has one open proposal at a time.
 //  4. Anyone executes a passed proposal. Risk changes then wait out the
 //     markets' own timelock (48 h), where they are public before they apply.
 //
@@ -24,7 +30,8 @@
 // realm allows it), or set parameters outside the markets' hard limits
 // (LLTV <= 80%, bonus 2% to 15%, LLTV down at most 5 points per change).
 // The guardian can still pause, freeze and veto a queued change; governance
-// can replace or revoke the guardian.
+// can replace or revoke the guardian. Governance takes the markets only once
+// a separate guardian is in place, so the emergency brake never lapses.
 package gov
 
 import (
@@ -48,10 +55,12 @@ const govToken = "gno.land/r/deloan/testnet/tdln.TDLN"
 const (
 	LaunchNFTBps         uint64 = 3000 // 30% NFT, 70% token
 	LaunchQuorumBps      uint64 = 1000 // 10% weighted turnout
+	MinQuorumBps         uint64 = 500
+	TokenFloorBps        uint64 = 1000 // the token side's power is at least 10% of supply
 	LaunchProposalTokens int64  = 10_000_000_000
 	LaunchVotingPeriod   int64  = 5 * 24 * 3600
 	MinVotingPeriod      int64  = 24 * 3600
-	MaxVotingPeriod      int64  = 14 * 24 * 3600
+	MaxVotingPeriod      int64  = 7 * 24 * 3600
 	ExecutionWindow      int64  = 7 * 24 * 3600 // a passed proposal expires after this
 	scale                uint64 = 1_000_000_000 // shares in parts per billion
 )
@@ -70,6 +79,9 @@ var (
 	errLocked      = errors.New("gov: tokens stay locked until the proposals you voted on close")
 	errAmount      = errors.New("gov: invalid amount")
 	errConfig      = errors.New("gov: setting outside its allowed range")
+	errBusy        = errors.New("gov: you already have an open proposal")
+	errNotQueued   = errors.New("gov: not a change that a passed proposal queued")
+	errGuardian    = errors.New("gov: set a guardian separate from the owner before handing the markets to governance")
 )
 
 var (
@@ -80,8 +92,15 @@ var (
 
 	locks       = avl.NewTree() // address -> *lock
 	totalLocked int64
+	// Tokens whose lock clock started this second: they cannot vote on a
+	// proposal opened this second, so its snapshot leaves them out.
+	lockedNowAt int64
+	lockedNow   int64
 
-	proposals = avl.NewTree() // padded id -> *proposal
+	lastEnd   = avl.NewTree() // proposer -> end of its latest proposal
+	govQueued = avl.NewTree() // markets action id -> proposal id
+
+	proposals        = avl.NewTree() // padded id -> *proposal
 	nextID    uint64 = 1
 )
 
@@ -124,8 +143,17 @@ func Lock(cur realm, amount int64) {
 		l = &lock{}
 		locks.Set(caller.String(), l)
 	}
+	t := now()
+	if lockedNowAt != t {
+		lockedNowAt, lockedNow = t, 0
+	}
+	if l.Since == t {
+		lockedNow += amount
+	} else {
+		lockedNow += l.Amount + amount // the whole lock restarts its clock
+	}
 	l.Amount += amount
-	l.Since = now()
+	l.Since = t
 	totalLocked += amount
 	chain.Emit("Lock", "account", caller.String(), "amount", strconv.FormatInt(amount, 10))
 }
@@ -139,6 +167,9 @@ func Unlock(cur realm, amount int64) {
 	}
 	if now() < l.Until {
 		panic(errLocked)
+	}
+	if l.Since == lockedNowAt {
+		lockedNow -= amount
 	}
 	l.Amount -= amount
 	totalLocked -= amount
@@ -202,7 +233,7 @@ func (p params) check() {
 }
 
 func canPropose(a address) bool {
-	if founders.BalanceOf(a) > 0 {
+	if founders.IsSealed() && founders.BalanceOf(a) > 0 {
 		return true
 	}
 	l := getLock(a)
@@ -214,7 +245,23 @@ func open(cur realm, kind, title string, super bool) *proposal {
 	if !canPropose(proposer) {
 		panic(errNotEligible)
 	}
-	nfts, toks := int64(founders.TotalSupply()), totalLocked
+	t := now()
+	if v := lastEnd.Get(proposer.String()); v != nil && v.(int64) >= t {
+		panic(errBusy)
+	}
+	// Snapshot only power that can vote: NFTs once sealed, minted before
+	// this second; locks whose clock started before this second.
+	var nfts int64
+	if founders.IsSealed() {
+		nfts = int64(founders.SupplyBefore(t))
+	}
+	toks := totalLocked
+	if lockedNowAt == t {
+		toks -= lockedNow
+	}
+	if floor := tokenFloor(); toks > 0 && toks < floor {
+		toks = floor
+	}
 	w := nftBps
 	switch {
 	case nfts == 0 && toks == 0:
@@ -227,7 +274,6 @@ func open(cur realm, kind, title string, super bool) *proposal {
 	if len(title) == 0 || len(title) > 200 {
 		panic(errors.New("gov: title must be 1 to 200 characters"))
 	}
-	t := now()
 	p := &proposal{
 		ID: nextID, Kind: kind, Title: title, Proposer: proposer,
 		Start: t, End: t + votingPeriod, Super: super,
@@ -236,7 +282,17 @@ func open(cur realm, kind, title string, super bool) *proposal {
 	}
 	nextID++
 	proposals.Set(pad(p.ID), p)
+	lastEnd.Set(proposer.String(), p.End)
 	return p
+}
+
+// tokenFloor is TokenFloorBps of the governance token's supply.
+func tokenFloor() int64 {
+	supply := grc20reg.MustGet(govToken).TotalSupply()
+	if supply <= 0 {
+		return 0
+	}
+	return int64(wmath.MulDivDown(wmath.U(uint64(supply)), wmath.U(TokenFloorBps), wmath.U(10000)).Uint64())
 }
 
 func emitOpened(p *proposal) uint64 {
@@ -255,7 +311,9 @@ func ProposeParams(cur realm, title string, marketID uint64,
 	pr := params{maxLTV, lltv, bonus, closeFactor, reserveFactor, supplyCap, borrowCap, collateralCap,
 		irmBase, irmSlope1, irmSlope2, irmKink}
 	pr.check()
-	markets.MarketJSON(marketID) // the market must exist
+	if r := markets.CheckLLTVChange(marketID, lltv); r != "" {
+		panic(errors.New(r))
+	}
 	p := open(cur, "params", title, false)
 	p.MarketID, p.P = marketID, pr
 	return emitOpened(p)
@@ -275,6 +333,9 @@ func ProposeListing(cur realm, title string,
 	pr.check()
 	grc20reg.MustGet(loanToken)
 	grc20reg.MustGet(collateralToken)
+	if r := markets.CheckOracle(poolPath, loanToken, collateralToken, window, maxDeviation); r != "" {
+		panic(errors.New(r))
+	}
 	if !feeRecipient.IsValid() {
 		panic(errors.New("gov: invalid fee recipient"))
 	}
@@ -302,7 +363,14 @@ func ProposeMarketSwitch(cur realm, title string, marketID uint64, action string
 // ProposeOracle changes a market's averaging window and spike tolerance,
 // and optionally its pool (poolPath "" keeps the current one).
 func ProposeOracle(cur realm, title string, marketID uint64, poolPath string, window uint32, maxDeviation int32) uint64 {
-	markets.MarketJSON(marketID)
+	loan, coll := markets.MarketTokens(marketID)
+	check := poolPath
+	if check == "" {
+		check = markets.OraclePool(marketID)
+	}
+	if r := markets.CheckOracle(check, loan, coll, window, maxDeviation); r != "" {
+		panic(errors.New(r))
+	}
 	p := open(cur, "oracle", title, false)
 	p.MarketID, p.PoolPath, p.Window, p.MaxDeviation = marketID, poolPath, window, maxDeviation
 	return emitOpened(p)
@@ -362,7 +430,7 @@ func ProposeWeights(cur realm, title string, nftShareBps uint64) uint64 {
 // ProposeRules sets the quorum (bps of weighted turnout), the tokens needed
 // to propose, and the voting period in seconds. Two thirds.
 func ProposeRules(cur realm, title string, quorum uint64, minTokens int64, period int64) uint64 {
-	if quorum == 0 || quorum > 10000 || minTokens <= 0 || period < MinVotingPeriod || period > MaxVotingPeriod {
+	if quorum < MinQuorumBps || quorum > 10000 || minTokens <= 0 || period < MinVotingPeriod || period > MaxVotingPeriod {
 		panic(errConfig)
 	}
 	p := open(cur, "rules", title, true)
@@ -386,11 +454,13 @@ func Vote(cur realm, id uint64, choice string) {
 	}
 	voter := cur.Previous().Address()
 	var nfts, toks int64
-	for _, nid := range founders.TokensOf(voter) {
-		k := strconv.FormatUint(nid, 10)
-		if founders.MintedAt(nid) < p.Start && !p.nftVoted.Has(k) {
-			p.nftVoted.Set(k, true)
-			nfts++
+	if p.NFTSupply > 0 { // NFTs had power when this proposal opened
+		for _, nid := range founders.TokensOf(voter) {
+			k := strconv.FormatUint(nid, 10)
+			if founders.MintedAt(nid) < p.Start && !p.nftVoted.Has(k) {
+				p.nftVoted.Set(k, true)
+				nfts++
+			}
 		}
 	}
 	if l := getLock(voter); l != nil && l.Since < p.Start && !p.tokVoted.Has(voter.String()) {
@@ -441,6 +511,14 @@ func (p *proposal) Passed() bool {
 		return false
 	}
 	if p.Super {
+		// Two thirds overall, and neither side outvoted: the smaller side
+		// can block a change to the rules themselves.
+		if p.NFTSupply > 0 && p.NFTBps > 0 && p.NFTYes <= p.NFTNo {
+			return false
+		}
+		if p.TokLocked > 0 && p.NFTBps < 10000 && p.TokYes <= p.TokNo {
+			return false
+		}
 		return yes*3 >= (yes+no)*2
 	}
 	return true
@@ -479,7 +557,10 @@ func Execute(cur realm, id uint64) string {
 		panic(errStale)
 	}
 	p.Executed = true
-	queued := func(aid uint64) string { return "queued as markets action " + strconv.FormatUint(aid, 10) }
+	queued := func(aid uint64) string {
+		govQueued.Set(strconv.FormatUint(aid, 10), p.ID)
+		return "queued as markets action " + strconv.FormatUint(aid, 10)
+	}
 	pr := p.P
 	switch p.Kind {
 	case "params":
@@ -531,12 +612,21 @@ func Execute(cur realm, id uint64) string {
 // ExecuteQueued applies a markets action that a passed proposal queued,
 // once its timelock has run. Anyone may call it.
 func ExecuteQueued(cur realm, actionID uint64) uint64 {
-	return markets.Execute(cross(cur), actionID)
+	k := strconv.FormatUint(actionID, 10)
+	if !govQueued.Has(k) {
+		panic(errNotQueued)
+	}
+	created := markets.Execute(cross(cur), actionID)
+	govQueued.Remove(k)
+	return created
 }
 
 // AcceptMarketsOwnership completes a transfer of the markets to this realm
 // (the deployer queues QueueTransferOwnership to this realm's address).
 func AcceptMarketsOwnership(cur realm) {
+	if markets.Guardian() == markets.Owner() {
+		panic(errGuardian)
+	}
 	markets.AcceptOwnership(cross(cur))
 }
 

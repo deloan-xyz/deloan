@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"gno.land/p/nt/testutils/v0"
 	pool "gno.land/r/gnoswap/pool"
 )
 
@@ -49,7 +50,7 @@ func TestHardLimits(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(own))
 	Execute(cross(cur), a3)
 	testing.SetRealm(testing.NewUserRealm(own))
-	Execute(cross(cur), a4) // 60 -> 60 again: allowed
+	Execute(cross(cur), a4)  // 60 -> 60 again: allowed
 	queueLLTV(55*pct, 8*pct) // 60 -> 55: allowed
 	aborts(t, "at most 5 points", func() { queueLLTV(55*pct-1, 8*pct) })
 	// Raising LLTV is not limited by the step (only by the 80% ceiling).
@@ -84,4 +85,53 @@ func TestLiquidationGraceAfterUnpause(cur realm, t *testing.T) {
 	}
 	testing.SetRealm(testing.NewUserRealm(carol))
 	Liquidate(cross(cur), id, bob, 100)
+}
+
+// Review 2026-10-05 M1: Unpause on a market that is not paused would
+// restart the grace and hold liquidations off on an active-looking market.
+// IsLiquidatable follows the grace too.
+func TestUnpauseNeedsAPause(cur realm, t *testing.T) {
+	id := rvMarket(cur, t, LOAN, COLL)
+	own := Owner()
+	testing.SetRealm(testing.NewUserRealm(own))
+	aborts(t, "not paused", func() { Unpause(cross(cur), id) })
+
+	fund(cur, alice, "LOAN", 1_000_000)
+	Supply(cross(cur), id, 1_000_000)
+	fund(cur, bob, "COLL", 1000)
+	SupplyCollateral(cross(cur), id, 1000)
+	Borrow(cross(cur), id, 600)
+	testing.SetRealm(testing.NewUserRealm(own))
+	Pause(cross(cur), id)
+	pool.StubSet(cross(cur), POOL, -1864, -1864, false)
+	testing.SetRealm(testing.NewUserRealm(own))
+	Unpause(cross(cur), id)
+	if IsLiquidatable(id, bob) {
+		t.Fatal("IsLiquidatable during the grace period")
+	}
+	testing.SkipHeights(LiquidationGrace/5 + 1)
+	if !IsLiquidatable(id, bob) {
+		t.Fatal("not liquidatable after the grace period")
+	}
+}
+
+// Review 2026-10-05 H1: whatever the old owner queued dies with its
+// ownership, so a second queued transfer cannot take the markets later.
+func TestOwnerChangeClearsQueue(cur realm, t *testing.T) {
+	own := Owner()
+	heir, thief := testutils.TestAddress("heir"), testutils.TestAddress("thief")
+	testing.SetRealm(testing.NewUserRealm(own))
+	toHeir := QueueTransferOwnership(cross(cur), heir)
+	testing.SetRealm(testing.NewUserRealm(own))
+	toThief := QueueTransferOwnership(cross(cur), thief)
+	testing.SkipHeights(Delay()/5 + 1)
+	testing.SetRealm(testing.NewUserRealm(own))
+	Execute(cross(cur), toHeir)
+	testing.SetRealm(testing.NewUserRealm(heir))
+	AcceptOwnership(cross(cur))
+	testing.SetRealm(testing.NewUserRealm(heir))
+	aborts(t, "no such queued action", func() { Execute(cross(cur), toThief) })
+	if Owner() != heir {
+		t.Fatal("owner changed unexpectedly")
+	}
 }

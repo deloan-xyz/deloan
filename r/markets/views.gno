@@ -19,6 +19,15 @@ import (
 // MarketCount returns the number of markets.
 func MarketCount() int { return marketsByID.Size() }
 
+// OraclePool returns the pool a market prices from.
+func OraclePool(marketID uint64) string { return mustGet(marketID).Oracle.PoolPath }
+
+// MarketTokens returns a market's loan and collateral token keys.
+func MarketTokens(marketID uint64) (loan, collateral string) {
+	e := mustGet(marketID)
+	return e.LoanToken, e.CollateralToken
+}
+
 // PositionOf returns an account's supplied assets, debt and collateral in
 // base units.
 func PositionOf(marketID uint64, account address) (supplied, debt, collateral int64) {
@@ -41,11 +50,12 @@ func HealthFactor(marketID uint64, account address) string {
 // A paused market liquidates nobody.
 func IsLiquidatable(marketID uint64, account address) bool {
 	e := mustGet(marketID)
-	if e.M.Paused {
+	t := now()
+	if !e.liquidationsOpen(t) {
 		return false
 	}
 	q := e.Oracle.read()
-	return q.Err == nil && e.M.IsLiquidatableAt(now(), account, q.Price)
+	return q.Err == nil && e.M.IsLiquidatableAt(t, account, q.Price)
 }
 
 // Borrowers lists up to `limit` accounts with debt whose address sorts after

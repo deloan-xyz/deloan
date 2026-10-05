@@ -60,6 +60,7 @@ var (
 	errBounds           = errors.New("markets: parameters outside the hard limits (LLTV <= 80%, bonus 2% to 15%)")
 	errLLTVDrop         = errors.New("markets: LLTV may drop at most 5 points per change")
 	errLiquidationGrace = errors.New("markets: liquidations resume one hour after an unpause")
+	errNotPaused        = errors.New("markets: market is not paused")
 )
 
 var (
@@ -141,9 +142,38 @@ func buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 
 // mustNotDropTooFar rejects a new LLTV more than MaxLLTVDrop below the current one.
 func mustNotDropTooFar(current, next uint64) {
-	if next+MaxLLTVDrop < current {
+	if next < current && current-next > MaxLLTVDrop {
 		panic(errLLTVDrop)
 	}
+}
+
+// CheckLLTVChange reports whether a market's LLTV may move to lltv in one
+// change ("" if so, otherwise the reason).
+func CheckLLTVChange(marketID uint64, lltv uint64) string {
+	current := mustGet(marketID).M.Params.LLTV
+	if lltv < current && current-lltv > MaxLLTVDrop {
+		return errLLTVDrop.Error()
+	}
+	return ""
+}
+
+// CheckOracle reports whether a pool can price a loan/collateral pair with
+// these tolerances ("" if so, otherwise the reason).
+func CheckOracle(poolPath, loanToken, collateralToken string, window uint32, maxDeviation int32) (reason string) {
+	defer func() {
+		if r := recover(); r != nil {
+			if err, ok := r.(error); ok {
+				reason = err.Error()
+			} else {
+				reason = "invalid oracle settings"
+			}
+		}
+	}()
+	if loanToken == collateralToken {
+		return errPoolTokens.Error()
+	}
+	newOracleConfig(poolPath, loanToken, collateralToken, window, maxDeviation)
+	return ""
 }
 
 // CheckParams reports whether a parameter set would be accepted for a new
@@ -206,6 +236,11 @@ func Pause(cur realm, marketID uint64) {
 func Unpause(cur realm, marketID uint64) {
 	assertOwner(cur)
 	e := mustGet(marketID)
+	if !e.M.Paused {
+		// Otherwise each call would restart the grace and hold liquidations
+		// off for ever on a market that looks active (review 2026-10-05).
+		panic(errNotPaused)
+	}
 	e.M.Paused = false
 	e.LiquidationsFrom = now() + LiquidationGrace
 	chain.Emit("Pause", "market", key(marketID), "paused", "false", "liquidations_from", fmtInt(e.LiquidationsFrom))
@@ -412,6 +447,18 @@ func AcceptOwnership(cur realm) {
 	if guardian == owner {
 		guardian = pendingOwner
 		chain.Emit("GuardianRevoked", "guardian", guardian.String())
+	}
+	// Changes the old owner queued die with its ownership: the new owner
+	// must not inherit, nor anyone be able to run, a retiring key's plans
+	// (review 2026-10-05: a second queued transfer could take the markets).
+	var stale []string
+	queue.Iterate("", "", func(k string, _ any) bool {
+		stale = append(stale, k)
+		return false
+	})
+	for _, k := range stale {
+		queue.Remove(k)
+		chain.Emit("Cancelled", "id", k, "reason", "owner changed")
 	}
 	owner, pendingOwner = pendingOwner, ""
 	chain.Emit("OwnershipTransferred", "owner", owner.String())

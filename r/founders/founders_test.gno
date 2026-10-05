@@ -76,6 +76,11 @@ func TestFounders(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(owner))
 	aborts(t, func() { LoadAllowlist(cross(cur), alice.String()+",2\n") })
 
+	// Lower case only: an upper-case spelling of an address is also valid
+	// bech32 and was a second allowlist entry (review 2026-10-05).
+	testing.SetRealm(testing.NewUserRealm(owner))
+	aborts(t, func() { LoadAllowlist(cross(cur), strings.ToUpper(eve.String())+",1\n") })
+
 	// After Seal the supply can never grow past what was granted.
 	testing.SetRealm(testing.NewUserRealm(owner))
 	Seal(cross(cur))
@@ -91,3 +96,4 @@ func TestFounders(cur realm, t *testing.T) {
 	}
 	panics(t, "no such NFT", func() { OwnerOf(99) })
 }
+

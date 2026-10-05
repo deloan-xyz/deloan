@@ -80,6 +80,14 @@ def main():
     elif a.gov_token:
         if not re.match(r"^gno\.land/r/[a-z0-9_/]+\.[A-Za-z0-9]+$", a.gov_token):
             sys.exit(f"--gov-token must be a grc20reg key like gno.land/r/<ns>/<pkg>.<SYMBOL>: {a.gov_token}")
+        if a.gov_token.startswith("gno.land/r/deloan/"):
+            sys.exit("--gov-token must be the deployed token's real path, not the placeholder namespace")
+        gov = open(os.path.join(src, "r/gov/gov.gno")).read()
+        for name, value in (("LaunchNFTBps", "3000"), ("LaunchQuorumBps", "1000"), ("TokenFloorBps", "1000"),
+                            ("LaunchVotingPeriod", "5 * 24 * 3600"), ("MinVotingPeriod", "24 * 3600"),
+                            ("MaxVotingPeriod", "7 * 24 * 3600")):
+            if not re.search(rf"^\t{name}\s+(?:u?int64)\s+= {re.escape(value)}\b", gov, re.M):
+                sys.exit(f"refusing to build: {name} is not {value}")
         pkgs = PKGS + GOV_PKGS
     else:
         pkgs = PKGS

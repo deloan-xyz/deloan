@@ -26,12 +26,13 @@ const (
 
 var (
 	admin    = testutils.TestAddress("deloan-admin")
-	alice    = testutils.TestAddress("alice")  // 2 NFTs
-	bob      = testutils.TestAddress("bob")    // 1 NFT
-	carol    = testutils.TestAddress("carol")  // 1000 TDLN locked
-	dave     = testutils.TestAddress("dave")   // 500 TDLN locked
-	eve      = testutils.TestAddress("eve")    // nothing
-	frank    = testutils.TestAddress("frank")  // locks too late
+	alice    = testutils.TestAddress("alice") // 2 NFTs
+	bob      = testutils.TestAddress("bob")   // 1 NFT
+	carol    = testutils.TestAddress("carol") // 1000 TDLN locked
+	dave     = testutils.TestAddress("dave")  // 500 TDLN locked
+	eve      = testutils.TestAddress("eve")   // nothing
+	frank    = testutils.TestAddress("frank") // locks too late
+	guard    = testutils.TestAddress("guardian")
 	treasury = testutils.TestAddress("treasury")
 	self     = chain.PackageAddress("gno.land/r/deloan/gov")
 )
@@ -78,16 +79,32 @@ func setup(cur realm, t *testing.T) uint64 {
 		2*pct, 5*pct, 75*pct, 80*pct, treasury)
 	testing.SetRealm(testing.NewUserRealm(admin))
 	tr := markets.QueueTransferOwnership(cross(cur), self)
+	testing.SetRealm(testing.NewUserRealm(admin))
+	stray := markets.QueueSetDelay(cross(cur), markets.MinDelay) // left in the queue
 	skip(markets.Delay())
 	testing.SetRealm(testing.NewUserRealm(admin))
 	id := markets.Execute(cross(cur), aid)
 	testing.SetRealm(testing.NewUserRealm(admin))
 	markets.Execute(cross(cur), tr)
+
+	// The emergency brake must not lapse: while the owner is also the
+	// guardian, governance refuses to take over (review 2026-10-05 M2).
+	testing.SetRealm(testing.NewUserRealm(eve))
+	aborts(t, "separate from the owner", func() { AcceptMarketsOwnership(cross(cur)) })
+	testing.SetRealm(testing.NewUserRealm(admin))
+	g := markets.QueueSetGuardian(cross(cur), guard)
+	skip(markets.Delay())
+	testing.SetRealm(testing.NewUserRealm(admin))
+	markets.Execute(cross(cur), g)
 	testing.SetRealm(testing.NewUserRealm(eve))
 	AcceptMarketsOwnership(cross(cur))
-	if markets.Owner() != self {
-		t.Fatal("governance does not own the markets")
+	if markets.Owner() != self || markets.Guardian() != guard {
+		t.Fatal("governance does not own the markets, or the guardian moved")
 	}
+	// The old owner's leftovers are gone, and governance runs only what it
+	// queued itself (review 2026-10-05 H1).
+	testing.SetRealm(testing.NewUserRealm(eve))
+	aborts(t, "not a change that a passed proposal queued", func() { ExecuteQueued(cross(cur), stray) })
 
 	testing.SetRealm(testing.NewUserRealm(admin))
 	founders.LoadAllowlist(cross(cur), alice.String()+",2\n"+bob.String()+",1\n")
@@ -95,6 +112,12 @@ func setup(cur realm, t *testing.T) uint64 {
 	founders.Claim(cross(cur), 2)
 	testing.SetRealm(testing.NewUserRealm(bob))
 	founders.Claim(cross(cur), 1)
+	// NFTs give no power until the allowlist is sealed (review 2026-10-05 M3).
+	skip(5)
+	testing.SetRealm(testing.NewUserRealm(alice))
+	aborts(t, "proposing needs", func() { ProposeMarketSwitch(cross(cur), "early", id, "freeze") })
+	testing.SetRealm(testing.NewUserRealm(admin))
+	founders.Seal(cross(cur))
 
 	lockTDLN(cur, carol, 1000*tdl)
 	lockTDLN(cur, dave, 500*tdl)
@@ -125,6 +148,13 @@ func TestGovernance(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(alice))
 	maxLTV, lltv, bonus, cf, rf, sc, bc, cc, b0, s1, s2, k := paramsArgs(65*pct, 10*pct)
 	pid := ProposeParams(cross(cur), "safer market 1", mid, maxLTV, lltv, bonus, cf, rf, sc, bc, cc, b0, s1, s2, k)
+	testing.SetRealm(testing.NewUserRealm(alice))
+	aborts(t, "already have an open proposal", func() { ProposeMarketSwitch(cross(cur), "spam", mid, "freeze") })
+	// A cut of more than 5 points is refused before any vote opens.
+	testing.SetRealm(testing.NewUserRealm(bob))
+	aborts(t, "at most 5 points", func() {
+		ProposeParams(cross(cur), "too far", mid, 50*pct, 60*pct, 8*pct, 50*pct, 10*pct, 1, 1, 1, 2*pct, 5*pct, 75*pct, 80*pct)
+	})
 
 	lockTDLN(cur, frank, 1000*tdl) // after the proposal opened: cannot vote on it
 
@@ -192,6 +222,7 @@ func TestGovernance(cur realm, t *testing.T) {
 
 	quorumAndSupermajority(cur, t)
 	listingByVote(cur, t)
+	tokenFloorAndSnapshot(cur, t)
 }
 
 // The chain clock restarts between test functions while realm state carries
@@ -214,9 +245,9 @@ func quorumAndSupermajority(cur realm, t *testing.T) {
 		t.Fatal("quorum failure should read as rejected")
 	}
 
-	// Weights need two thirds of the decisive vote. Tokens: dave 500 yes,
-	// frank 1000 no => 1/3 yes on the 70% side; NFTs: 3 of 3 yes.
-	// Weighted yes 30% + 23.3% = 53.3%: a majority, not two thirds.
+	// Weights need two thirds of the decisive vote and a majority on each
+	// side. Tokens: dave 500 yes, frank 1000 no => 1/3 yes on the 70% side;
+	// NFTs: 3 of 3 yes. Weighted yes 30% + 23.3% = 53.3%: not two thirds.
 	testing.SetRealm(testing.NewUserRealm(alice))
 	wid := ProposeWeights(cross(cur), "NFTs to 50%", 5000)
 	for _, v := range []address{alice, bob, eve, dave} {
@@ -228,6 +259,25 @@ func quorumAndSupermajority(cur realm, t *testing.T) {
 	skip(LaunchVotingPeriod)
 	testing.SetRealm(testing.NewUserRealm(alice))
 	aborts(t, "did not pass", func() { Execute(cross(cur), wid) })
+
+	// The token side alone clears two thirds overall (70% vs 30%), but the
+	// NFT side voted it down, so a rules change fails (review 2026-10-05 H2).
+	testing.SetRealm(testing.NewUserRealm(eve))
+	rid := ProposeWeights(cross(cur), "tokens take everything", 0)
+	for _, v := range []address{dave, frank} {
+		testing.SetRealm(testing.NewUserRealm(v))
+		Vote(cross(cur), rid, "yes")
+	}
+	for _, v := range []address{alice, bob, eve} {
+		testing.SetRealm(testing.NewUserRealm(v))
+		Vote(cross(cur), rid, "no")
+	}
+	if js := ProposalJSON(rid, ""); !strings.Contains(js, `"yes":700000000`) {
+		t.Fatalf("expected 70%% weighted yes: %s", js)
+	}
+	skip(LaunchVotingPeriod)
+	testing.SetRealm(testing.NewUserRealm(eve))
+	aborts(t, "did not pass", func() { Execute(cross(cur), rid) })
 
 	// The same split passes an ordinary proposal: freezing is a delisting.
 	testing.SetRealm(testing.NewUserRealm(alice))
@@ -284,4 +334,45 @@ func listingByVote(cur realm, t *testing.T) {
 	_ = ProposalsJSON(0, 10)
 	_ = ConfigJSON()
 	_ = VoterJSON(alice)
+}
+
+// Review 2026-10-05 H2 and L1: a few tokens locked when nobody else is
+// locked cannot speak for the whole token side, and a lock made in the
+// same second a proposal opens is not in its snapshot.
+func tokenFloorAndSnapshot(cur realm, t *testing.T) {
+	for _, v := range []address{dave, frank} {
+		testing.SetRealm(testing.NewUserRealm(v))
+		Unlock(cross(cur), 1000*tdl-boolToInt(v == dave)*500*tdl)
+	}
+	lockTDLN(cur, carol, 1) // one base unit: the only lock left
+	skip(5)
+	// Supply is now 4,000 TDLN (four faucet draws), so the floor is 400.
+	// Without it carol's single unit would be the whole token side: 70%.
+	testing.SetRealm(testing.NewUserRealm(eve))
+	pid := ProposeMarketSwitch(cross(cur), "freeze market 2", 2, "freeze")
+	testing.SetRealm(testing.NewUserRealm(carol))
+	Vote(cross(cur), pid, "yes")
+	js := ProposalJSON(pid, "")
+	if !strings.Contains(js, `"tokLocked":"400000000"`) {
+		t.Fatalf("token side not floored: %s", js)
+	}
+	skip(LaunchVotingPeriod)
+	testing.SetRealm(testing.NewUserRealm(eve))
+	aborts(t, "did not pass", func() { Execute(cross(cur), pid) })
+
+	// alice locks 1,000 in the very second bob opens a proposal: it cannot
+	// vote on it, so the snapshot leaves it out (floor 500 of 5,000 supply).
+	lockTDLN(cur, alice, 1000*tdl)
+	testing.SetRealm(testing.NewUserRealm(bob))
+	bid := ProposeMarketSwitch(cross(cur), "same second", 2, "freeze")
+	if js := ProposalJSON(bid, ""); !strings.Contains(js, `"tokLocked":"500000000"`) {
+		t.Fatalf("same-second lock in the snapshot: %s", js)
+	}
+}
+
+func boolToInt(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
 }

@@ -32,7 +32,6 @@ var (
 	self     = chain.PackageAddress("gno.land/r/deloan/markets")
 )
 
-
 func aborts(t *testing.T, substr string, f func()) {
 	t.Helper()
 	r := revive(f)
@@ -211,7 +210,7 @@ func TestGuardianAndTimelock(cur realm, t *testing.T) {
 		50*pct, 70*pct, 8*pct, 50*pct, 10*pct,
 		1_000_000_000, 1_000_000_000, 1_000_000_000,
 		2*pct, 5*pct, 75*pct, 80*pct)
-	testing.SkipHeights((LaunchDelay + GracePeriod) / 5 + 2)
+	testing.SkipHeights((LaunchDelay+GracePeriod)/5 + 2)
 	testing.SetRealm(testing.NewUserRealm(admin))
 	aborts(t, "expired", func() { Execute(cross(cur), aid) })
 

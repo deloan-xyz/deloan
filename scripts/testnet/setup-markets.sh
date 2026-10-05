@@ -6,6 +6,13 @@
 #   ... ./setup-markets.sh queue   # queue the markets (testnet timelock: 10 min)
 #   ... ./setup-markets.sh execute # after the delay
 #
+# Handing the markets to governance (a separate guardian first, so the
+# emergency brake never lapses; governance refuses to take over without one):
+#   GUARDIAN=g1... ./setup-markets.sh handover-queue   # queues guardian + owner change
+#   ACTIONS="5 6"  ./setup-markets.sh handover         # after the delay; gov accepts
+# Founding NFTs (lines "address,mints", e.g. the season's AllowlistCSV):
+#   ALLOWLIST=file ./setup-markets.sh allowlist ; ./setup-markets.sh seal
+#
 # The pool pairs TGNS (the testnet stand-in for GNS) with wugnot. TGNS's
 # path sorts before wugnot's, so it is token0 and the tick is GNOT per TGNS:
 # -13905 is 1 GNOT = 4.0165 TGNS, mainnet's price on 2026-09-29.
@@ -61,5 +68,25 @@ queue)
 execute)
   for id in 1 2 3 4; do call $MKT Execute $id; done
   ;;
-*) echo "usage: $0 pool|queue|execute" >&2; exit 2 ;;
+handover-queue)
+  : "${GUARDIAN:?set GUARDIAN to a key other than the deployer}"
+  [ "$GUARDIAN" != "$NS" ] || { echo "the guardian must not be the deployer" >&2; exit 1; }
+  GOV=$(python3 "$(dirname "$0")/../pkgaddr.py" $BASE/gov | cut -d" " -f1)
+  call $MKT QueueSetGuardian "$GUARDIAN"
+  call $MKT QueueTransferOwnership "$GOV"
+  echo "queued; run handover with ACTIONS=\"<guardian id> <owner id>\" after the delay"
+  ;;
+handover)
+  : "${ACTIONS:?set ACTIONS to the two action ids from handover-queue}"
+  for id in $ACTIONS; do call $MKT Execute $id; done
+  call $BASE/gov AcceptMarketsOwnership
+  ;;
+allowlist)
+  : "${ALLOWLIST:?set ALLOWLIST to a file of address,mints lines}"
+  call $BASE/founders LoadAllowlist "$(cat "$ALLOWLIST")"
+  ;;
+seal)
+  call $BASE/founders Seal
+  ;;
+*) echo "usage: $0 pool|queue|execute|handover-queue|handover|allowlist|seal" >&2; exit 2 ;;
 esac
