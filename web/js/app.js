@@ -191,7 +191,7 @@ function viewMarkets() {
     </a>`;
   }).join("");
   return `<div class="page-head"><div><h1>Markets</h1>
-    <p>Lend to earn interest, or borrow against collateral. Each market is isolated: a problem in one cannot spread to the other.</p></div></div>
+    <p>Lend to earn interest, or borrow against collateral. Each market is isolated: a problem in one cannot spread to another.</p></div></div>
     ${faucetCard()}
     <div class="markets">${cards}</div>`;
 }
@@ -440,9 +440,11 @@ function viewGovernance() {
 
 function duration(sec) {
   sec = Number(sec);
-  if (sec >= 3600) return `${Math.round(sec / 3600)} hours`;
-  if (sec >= 60) return `${Math.round(sec / 60)} minutes`;
-  return `${sec} seconds`;
+  const n = (v, unit) => `${v} ${unit}${v === 1 ? "" : "s"}`;
+  if (sec >= 86400 && sec % 86400 === 0) return n(sec / 86400, "day");
+  if (sec >= 3600) return n(Math.round(sec / 3600), "hour");
+  if (sec >= 60) return n(Math.round(sec / 60), "minute");
+  return n(sec, "second");
 }
 
 // ---------- Governance votes (NFTs + token) ----------

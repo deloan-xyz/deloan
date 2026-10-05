@@ -188,7 +188,7 @@ tr.me td { background: var(--accent-soft); }
 .vote-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
 .vote-btns { display: flex; gap: 8px; }
 .power-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.lock-field { flex: 1 1 180px; padding: 6px 12px; }
+.lock-field { flex: 1 1 180px; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 6px 12px; }
 .lock-field .field-row { margin: 0; }
 .lock-field input { font-size: 18px; }
 .pform { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin-top: 12px; }
