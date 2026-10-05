@@ -54,6 +54,14 @@ export class Chain {
     return JSON.parse(JSON.parse(`"${m[1]}"`));
   }
 
+  // qeval of an expression returning an integer, on any realm.
+  async intAt(realm, expr) {
+    const out = await this.abci("vm/qeval", `${realm}.${expr}`);
+    const m = out.match(/^\((-?\d+) u?int(?:64)?\)/);
+    if (!m) throw new ChainError("unexpected result", out);
+    return BigInt(m[1]);
+  }
+
   async nativeBalance(addr) {
     const out = await this.abci(`bank/balances/${addr}`, "");
     const m = out.match(/(\d+)ugnot/);

@@ -21,6 +21,9 @@ import (
 	"gno.land/p/nt/avl/v0"
 )
 
+// PkgPath is this realm's path (rewritten by the release build).
+const PkgPath = "gno.land/r/deloan/founders"
+
 // owner is rewritten to the deployer by the release build.
 const owner = address("g1v3jkcmmpdckkzerdd9h97h6lta047h6lffak4g")
 

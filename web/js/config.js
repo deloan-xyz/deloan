@@ -8,6 +8,7 @@ const testnetFaucets = {
   tokens: [
     { pkg: `${testnetBase}/testnet/tgns`, func: "Faucet", symbol: "TGNS", amount: 10_000_000_000n, decimals: 6, every: "hour", note: "stands in for GNS" },
     { pkg: `${testnetBase}/testnet/tusd`, func: "Faucet", symbol: "TUSD", amount: 2_500_000_000n, decimals: 6, every: "hour", note: "is a test dollar" },
+    { pkg: `${testnetBase}/testnet/tdln`, func: "Faucet", symbol: "TDLN", amount: 1_000_000_000n, decimals: 6, every: "hour", note: "is the test governance token" },
   ],
 };
 
@@ -31,6 +32,8 @@ export const NETWORKS = {
     adenaNetwork: true,
     faucets: { ...testnetFaucets, gnot: "https://faucet.onyx.testnets.gno.land" },
     season: `${testnetBase}/testnet/season`,
+    gov: `${testnetBase}/gov`,
+    founders: `${testnetBase}/founders`,
   },
   // The onyx build rehearsed on the private preview chain.
   "preview-onyx": {
@@ -44,6 +47,8 @@ export const NETWORKS = {
     adenaNetwork: true,
     faucets: testnetFaucets,
     season: `${testnetBase}/testnet/season`,
+    gov: `${testnetBase}/gov`,
+    founders: `${testnetBase}/founders`,
   },
   preview: {
     name: "Preview (rehearsal chain)",

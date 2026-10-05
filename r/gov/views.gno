@@ -4,14 +4,25 @@ import (
 	"strconv"
 	"strings"
 
+	"chain"
+
 	"gno.land/r/deloan/founders"
+	"gno.land/r/nt/grc20reg/v0"
 )
+
+const pkgPath = "gno.land/r/deloan/gov"
+
+// realmAddress is this realm's address, which voters approve on the token.
+func realmAddress() address { return chain.PackageAddress(pkgPath) }
 
 // ConfigJSON is governance's current rules and voting power.
 func ConfigJSON() string {
+	tok := grc20reg.MustGet(govToken)
 	return `{"nftBps":` + u(nftBps) + `,"quorumBps":` + u(quorumBps) +
 		`,"proposalTokens":"` + i(proposalTokens) + `","votingPeriod":` + i(votingPeriod) +
 		`,"executionWindow":` + i(ExecutionWindow) + `,"token":` + q(govToken) +
+		`,"tokenSymbol":` + q(tok.GetSymbol()) + `,"tokenDecimals":` + strconv.Itoa(tok.GetDecimals()) +
+		`,"address":` + q(realmAddress().String()) + `,"founders":` + q(founders.PkgPath) +
 		`,"totalLocked":"` + i(totalLocked) + `","nftSupply":` + strconv.Itoa(founders.TotalSupply()) +
 		`,"proposals":` + strconv.FormatUint(nextID-1, 10) + `,"now":` + i(now()) + `}`
 }

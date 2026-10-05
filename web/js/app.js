@@ -8,7 +8,7 @@ const net = pickNetwork();
 // Preview-only headless test shim (web/dev/mock-adena.js); never on mainnet.
 if (net.chainId === "dev" && new URLSearchParams(location.search).get("mock")) await import("../dev/mock-adena.js");
 const chain = new Chain(net);
-const wallet = new Wallet(net, () => { Promise.all([refreshUser(), refreshSeason()]).then(render); });
+const wallet = new Wallet(net, () => { Promise.all([refreshUser(), refreshSeason(), refreshGov()]).then(render); });
 const $ = (s) => document.querySelector(s);
 
 const state = {
@@ -16,6 +16,7 @@ const state = {
   positions: {}, tokens: {}, native: 0n,
   liq: {}, panel: { tab: "supply", text: "" }, busy: false,
   season: null, holder: null,
+  gov: null, form: { pkind: "params" },
 };
 
 const GAS_RESERVE = 2_000_000n; // keep 2 GNOT for fees when spending native GNOT
@@ -74,9 +75,34 @@ async function refreshSeason() {
   }
 }
 
+async function refreshGov() {
+  if (!net.gov) return;
+  try {
+    const cfg = await chain.jsonAt(net.gov, "ConfigJSON()");
+    const props = await chain.jsonAt(net.gov, "ProposalsJSON(0, 20)");
+    const g = { cfg, props, voter: null, holder: null, bal: 0n, allowance: 0n };
+    const a = wallet.address && !wallet.wrongNetwork ? wallet.address : null;
+    if (a) {
+      const tokRealm = cfg.token.slice(0, cfg.token.lastIndexOf("."));
+      [g.voter, g.holder, g.bal, g.allowance] = await Promise.all([
+        chain.jsonAt(net.gov, `VoterJSON("${a}")`),
+        chain.jsonAt(net.founders, `HolderJSON("${a}")`),
+        chain.intAt(tokRealm, `BalanceOf("${a}")`),
+        chain.intAt(tokRealm, `Allowance("${a}", "${cfg.address}")`),
+      ]);
+      // Open proposals again with this voter, to know what it can still cast.
+      g.props = await Promise.all(props.map((p) => p.status === "voting" ? chain.jsonAt(net.gov, `ProposalJSON(${p.id}, "${a}")`) : p));
+    }
+    state.gov = g;
+  } catch (e) {
+    state.gov = { error: e.message };
+  }
+}
+
 async function refreshAll() {
   await refreshMarkets();
   await refreshUser();
+  if (route().name === "governance") await refreshGov();
   if (route().name === "liquidations") await refreshLiquidations();
   if (["season", "dashboard"].includes(route().name)) await refreshSeason();
   render();
@@ -394,11 +420,11 @@ function viewGovernance() {
   const params = `<div class="table-wrap"><table><thead><tr><th>Market</th><th class="r">Borrow limit</th><th class="r">Liquidation</th><th class="r">Bonus</th><th class="r">Borrow cap</th><th class="r">Price window</th></tr></thead><tbody>
     ${state.markets.map((m) => `<tr><td>${title(m)}</td><td class="r">${pct(m.params.maxLtv, 0)}</td><td class="r">${pct(m.params.lltv, 0)}</td><td class="r">${pct(m.params.liquidationBonus, 0)}</td><td class="r">${compact(m.params.borrowCap, m.loan.decimals)} ${esc(m.loan.symbol)}</td><td class="r">${Math.round(m.oracle.window / 60)} min</td></tr>`).join("")}
     </tbody></table></div>`;
-  return `<div class="page-head"><div><h1>Governance</h1>
-    <p>Every change to the markets is queued in public and waits at least ${duration(a.delay)}, so you can see it coming and leave. The guardian can only pause or freeze; nobody can move your funds.</p></div></div>
-    <div class="grid-2">
+  const head = `<div class="page-head"><div><h1>Governance</h1>
+    <p>Every change to the markets is queued in public and waits at least ${duration(a.delay)}, so you can see it coming and leave. The guardian can only pause or freeze; nobody can move your funds.</p></div></div>`;
+  const body = `<div class="grid-2">
       <div class="card card-pad"><h2>Roles</h2><dl class="kv" style="margin-top:12px">
-        <dt>Owner</dt><dd class="mono">${esc(short(a.owner))}</dd>
+        <dt>Owner</dt><dd class="mono">${a.owner === state.gov?.cfg?.address ? "Governance vote" : esc(short(a.owner))}</dd>
         <dt>Guardian</dt><dd class="mono">${esc(short(a.guardian))}</dd>
         <dt>Change delay</dt><dd>${duration(a.delay)}</dd>
         <dt>Market contract</dt><dd class="mono">${esc(short(a.realmAddress))}</dd></dl></div>
@@ -409,6 +435,7 @@ function viewGovernance() {
     </div>
     <div class="stack" style="margin-top:16px"><div class="card"><div class="card-pad"><h2>Queued changes</h2></div>${q}</div>
     <div class="card"><div class="card-pad"><h2>Risk parameters</h2></div>${params}</div></div>`;
+  return net.gov ? `${viewDao()}<h2 style="margin:32px 0 12px">Timelock and roles</h2>${body}` : head + body;
 }
 
 function duration(sec) {
@@ -416,6 +443,252 @@ function duration(sec) {
   if (sec >= 3600) return `${Math.round(sec / 3600)} hours`;
   if (sec >= 60) return `${Math.round(sec / 60)} minutes`;
   return `${sec} seconds`;
+}
+
+// ---------- Governance votes (NFTs + token) ----------
+
+const KIND_LABEL = {
+  params: "Change risk settings", list: "List a market", freeze: "Delist (freeze) a market",
+  unfreeze: "Relist (unfreeze) a market", unpause: "Unpause a market", oracle: "Change a price feed",
+  fee: "Change a fee recipient", cancel: "Cancel a queued change", guardian: "Set the guardian",
+  "revoke-guardian": "Remove the guardian", owner: "Move the markets to a new owner",
+  delay: "Change the timelock", weights: "Change voting weights", rules: "Change voting rules",
+};
+const GAS_GOV = { Propose: 80e6, Vote: 80e6, Execute: 200e6, ExecuteQueued: 200e6, Lock: 40e6, Unlock: 40e6, Claim: 60e6, Approve: 12e6 };
+
+// Risk fields as the form shows them: WAD fractions in percent, caps in token units.
+const PARAM_FIELDS = [
+  ["maxLtv", "Borrow limit (LTV)", "pct"], ["lltv", "Liquidation threshold", "pct"],
+  ["liquidationBonus", "Liquidation penalty", "pct"], ["closeFactor", "Close factor", "pct"],
+  ["reserveFactor", "Reserve factor", "pct"], ["supplyCap", "Supply cap", "loan"],
+  ["borrowCap", "Borrow cap", "loan"], ["collateralCap", "Collateral cap", "collateral"],
+  ["irmBase", "Base rate", "pct"], ["irmSlope1", "Rate slope", "pct"],
+  ["irmSlope2", "Rate slope above kink", "pct"], ["irmKink", "Kink utilization", "pct"],
+];
+const LAUNCH_PARAMS = { maxLtv: "40", lltv: "55", liquidationBonus: "10", closeFactor: "50", reserveFactor: "10",
+  irmBase: "2", irmSlope1: "5", irmSlope2: "300", irmKink: "80" };
+
+const pctOf = (wad) => String(Number(BigInt(wad)) / 1e16).replace(/\.0+$/, "");
+const shortKey = (k) => esc(k.split("/").pop());
+
+function fieldDisplay(key, kind, v, m) {
+  if (kind === "pct") return `${pctOf(v)}%`;
+  const t = m ? m[kind] : null;
+  return t ? `${compact(v, t.decimals)} ${esc(t.symbol)}` : esc(v);
+}
+
+// What a proposal would do, in words.
+function describe(p) {
+  const a = p.args;
+  if (p.kind === "params") {
+    const m = market(a.market);
+    const rows = PARAM_FIELDS.filter(([k]) => !m || String(m.params[k]) !== String(a.params[k])).map(([k, label, kind]) =>
+      `<li>${label}: ${m ? `${fieldDisplay(k, kind, m.params[k], m)} → ` : ""}<b>${fieldDisplay(k, kind, a.params[k], m)}</b></li>`);
+    return `<div class="muted">${m ? title(m) : `Market ${a.market}`}</div>${rows.length ? `<ul class="diff">${rows.join("")}</ul>` : `<div class="muted">No change from today.</div>`}`;
+  }
+  if (p.kind === "list") {
+    const pr = a.params;
+    return `<div>Borrow <b>${shortKey(a.loan)}</b> against <b>${shortKey(a.collateral)}</b></div>
+      <div class="muted">Borrow limit ${pctOf(pr.maxLtv)}%, liquidation at ${pctOf(pr.lltv)}%, penalty ${pctOf(pr.liquidationBonus)}%, price averaged over ${Math.round(a.window / 60)} min.</div>
+      <div class="mono faint" style="font-size:12px;overflow-wrap:anywhere">${esc(a.pool)}</div>`;
+  }
+  if (["freeze", "unfreeze", "unpause", "oracle", "fee"].includes(p.kind)) {
+    const m = market(a.market);
+    return `<div class="muted">${m ? title(m) : `Market ${a.market}`}</div>`;
+  }
+  if (p.kind === "weights") return `<div>NFTs <b>${Number(a.nftBps) / 100}%</b>, token <b>${100 - Number(a.nftBps) / 100}%</b></div>`;
+  if (p.kind === "rules") return `<div>Quorum ${Number(a.quorumBps) / 100}%, voting ${duration(a.votingPeriod)}</div>`;
+  if (a.address) return `<div class="mono">${esc(short(a.address))}</div>`;
+  if (a.seconds) return `<div>${duration(a.seconds)}</div>`;
+  return "";
+}
+
+const STATUS_BADGE = { voting: "accent", passed: "good", executed: "good", rejected: "bad", expired: "" };
+
+function proposalCard(p) {
+  const g = state.gov, c = g.cfg;
+  const sc = Number(p.weighted.scale);
+  const y = (Number(p.weighted.yes) / sc) * 100, n = (Number(p.weighted.no) / sc) * 100, ab = (Number(p.weighted.abstain) / sc) * 100;
+  const q = Number(p.quorumBps) / 100;
+  const nftW = Number(p.nftBps) / 100;
+  const side = (label, v, of, fmt) => `<div><span class="muted">${label}</span> yes ${fmt(v.yes)}, no ${fmt(v.no)}, abstain ${fmt(v.abstain)} <span class="faint">of ${fmt(of)}</span></div>`;
+  const toks = (v) => units(v, c.tokenDecimals, 0);
+
+  let action = "";
+  const now = Math.floor(Date.now() / 1000);
+  if (p.status === "voting" && wallet.address && p.voter) {
+    const v = p.voter;
+    if (v.voted && !(v.nfts > 0 || BigInt(v.tokens) > 0n)) action = `<div class="note">Your vote is in.</div>`;
+    else if (v.nfts > 0 || BigInt(v.tokens) > 0n) {
+      action = `<div class="vote-row"><span class="muted">You vote with ${v.nfts ? `${v.nfts} NFT${v.nfts === 1 ? "" : "s"}` : ""}${v.nfts && BigInt(v.tokens) > 0n ? " and " : ""}${BigInt(v.tokens) > 0n ? `${toks(v.tokens)} ${esc(c.tokenSymbol)}` : ""}</span>
+        <span class="vote-btns">${["yes", "no", "abstain"].map((ch) => `<button class="btn btn-sm${ch === "yes" ? " btn-primary" : ""}" data-act="gov-vote" data-id="${p.id}" data-choice="${ch}" ${state.busy ? "disabled" : ""}>${ch[0].toUpperCase() + ch.slice(1)}</button>`).join("")}</span></div>`;
+    } else action = `<div class="note">You have no vote on this one: only NFTs and locks that existed when it opened count.</div>`;
+  } else if (p.status === "passed") {
+    action = `<div class="vote-row"><span class="muted">Passed. Anyone can carry it out.</span><button class="btn btn-sm btn-primary" data-act="gov-execute" data-id="${p.id}" ${wallet.address ? "" : "disabled"}>Execute</button></div>`;
+  } else if (p.status === "executed") {
+    const m = p.result.match(/markets action (\d+)/);
+    const queued = m && state.admin?.queue.find((x) => String(x.id) === m[1]);
+    if (queued) {
+      action = Number(queued.eta) <= now
+        ? `<div class="vote-row"><span class="muted">Waited out the timelock.</span><button class="btn btn-sm btn-primary" data-act="gov-apply" data-aid="${m[1]}" ${wallet.address ? "" : "disabled"}>Apply now</button></div>`
+        : `<div class="note">In the timelock: applies from ${when(queued.eta)} (${countdown(queued.eta)}).</div>`;
+    } else action = `<div class="note">${esc(p.result)}${m ? ", and applied" : ""}.</div>`;
+  }
+
+  return `<div class="card card-pad proposal">
+    <div class="section-title" style="margin:0"><div><span class="muted">#${p.id} ${esc(KIND_LABEL[p.kind] || p.kind)}${p.super ? ", needs two thirds" : ""}</span><h3>${esc(p.title)}</h3></div>
+      <span class="badge ${STATUS_BADGE[p.status] ?? ""}">${p.status === "voting" ? `Voting, ${countdown(p.end).replace("in ", "")} left` : p.status[0].toUpperCase() + p.status.slice(1)}</span></div>
+    <div class="proposal-what">${describe(p)}</div>
+    <div class="vote-bar" title="Share of all voting power that existed when the vote opened"><span class="y" style="width:${y}%"></span><span class="n" style="width:${n}%"></span><span class="a" style="width:${ab}%"></span><i style="left:${Math.min(q, 100)}%"></i></div>
+    <div class="vote-legend"><span><i class="y"></i>Yes ${y.toFixed(1)}%</span><span><i class="n"></i>No ${n.toFixed(1)}%</span><span><i class="a"></i>Abstain ${ab.toFixed(1)}%</span><span class="faint">quorum ${q}% turnout</span></div>
+    <div class="vote-sides">
+      ${side(`NFTs (${nftW}%)`, p.nft, p.nftSupply, (x) => String(x))}
+      ${side(`${esc(c.tokenSymbol)} (${100 - nftW}%)`, p.tok, p.tokLocked, toks)}
+    </div>
+    ${action}
+  </div>`;
+}
+
+function powerCard() {
+  const g = state.gov, c = g.cfg;
+  if (!wallet.address) return `<div class="card card-pad"><h2>Your voting power</h2><p class="muted">Connect a wallet to claim NFTs, lock ${esc(c.tokenSymbol)} and vote.</p><button class="btn btn-primary" data-act="connect">Connect wallet</button></div>`;
+  if (!g.voter) return loading(3);
+  const v = g.voter, dec = c.tokenDecimals, sym = esc(c.tokenSymbol);
+  const now = Math.floor(Date.now() / 1000);
+  const lockedUntil = Number(v.until) > now ? Number(v.until) : 0;
+  const amount = parseUnits(state.form.lockAmt || "", dec);
+  const canLock = amount !== null && amount > 0n && amount <= g.bal;
+  return `<div class="card card-pad"><h2>Your voting power</h2>
+    <div class="stats" style="margin:12px 0">
+      ${stat("Founding NFTs", v.nfts, g.holder?.claimable ? `${g.holder.claimable} free to claim` : "one vote each")}
+      ${stat(`${sym} locked`, units(v.locked, dec, 2), lockedUntil ? `locked until ${when(lockedUntil)}` : "votes on new proposals")}
+      ${stat(`${sym} in wallet`, units(g.bal, dec, 2), "lock it to vote")}
+      ${stat("Can propose", v.canPropose ? "Yes" : "No", v.canPropose ? "with an NFT or locked tokens" : `needs an NFT or ${units(c.proposalTokens, dec, 0)} ${sym} locked`)}
+    </div>
+    <div class="power-actions">
+      ${g.holder?.claimable ? `<button class="btn btn-primary" data-act="gov-claim" data-n="${g.holder.claimable}">Claim ${g.holder.claimable} NFT${g.holder.claimable === 1 ? "" : "s"}</button>` : ""}
+      <div class="field lock-field"><div class="field-row"><input id="lock-amt" data-bind="lockAmt" inputmode="decimal" placeholder="0" value="${esc(state.form.lockAmt || "")}"><span class="unit">${sym}</span>
+        <button class="link-btn" data-act="gov-lock-max">Max</button></div></div>
+      <button class="btn" data-act="gov-lock" ${canLock && !state.busy ? "" : "disabled"}>Lock</button>
+      ${BigInt(v.locked) > 0n ? `<button class="btn" data-act="gov-unlock" ${lockedUntil || state.busy ? "disabled" : ""}>Unlock all</button>` : ""}
+    </div>
+    <p class="note">NFTs and locked tokens vote only on proposals opened after they were minted or locked; adding to a lock restarts its clock. Tokens that voted stay locked until that vote closes.</p>
+  </div>`;
+}
+
+// The new-proposal form. Values live in state.form so re-renders keep them.
+function proposeForm() {
+  const g = state.gov, f = state.form;
+  if (!g.voter?.canPropose) return "";
+  const kinds = ["params", "list", "freeze", "unfreeze", "unpause", "weights"];
+  const ms = state.markets || [];
+  if (!f.pmarket && ms.length) f.pmarket = String(ms[0].id);
+  const m = market(f.pmarket);
+  // Prefill the risk fields from the chosen market (or launch values for a listing).
+  const fillKey = f.pkind === "list" ? "list" : `m${f.pmarket}`;
+  if (["params", "list"].includes(f.pkind) && f._filled !== fillKey) {
+    for (const [k, , kind] of PARAM_FIELDS) {
+      if (f.pkind === "list") f[`pf_${k}`] = LAUNCH_PARAMS[k] ?? "";
+      else if (m) f[`pf_${k}`] = kind === "pct" ? pctOf(m.params[k]) : units(m.params[k], m[kind].decimals, m[kind].decimals).replace(/,/g, "");
+    }
+    f._filled = fillKey;
+  }
+  const input = (key, label, unit = "", ph = "") => `<label class="pf"><span>${label}</span><span class="pf-in"><input id="pf-${key}" data-bind="${key}" value="${esc(f[key] ?? "")}" placeholder="${esc(ph)}">${unit ? `<em>${unit}</em>` : ""}</span></label>`;
+  const marketSel = `<label class="pf"><span>Market</span><select id="pf-market" data-bind="pmarket">${ms.map((x) => `<option value="${x.id}" ${String(x.id) === f.pmarket ? "selected" : ""}>${x.id}. ${title(x)}</option>`).join("")}</select></label>`;
+  const capUnit = (kind) => f.pkind === "list" ? "base units" : (m ? esc(m[kind].symbol) : "");
+  const riskFields = PARAM_FIELDS.map(([k, label, kind]) => input(`pf_${k}`, label, kind === "pct" ? "%" : capUnit(kind))).join("");
+
+  let fields = "";
+  if (f.pkind === "params") fields = marketSel + riskFields;
+  else if (f.pkind === "list") fields = input("pl_loan", "Token lent (grc20 key)", "", "gno.land/r/.../token.SYM") +
+    input("pl_coll", "Collateral token (grc20 key)", "", "gno.land/r/.../token.SYM") +
+    input("pl_pool", "Price pool path", "", "token0:token1:3000") + input("pl_window", "Price average", "min", "30") +
+    input("pl_dev", "Spike brake", "ticks", "200") + input("pl_fee", "Fee recipient", "", "g1...") + riskFields;
+  else if (["freeze", "unfreeze", "unpause"].includes(f.pkind)) fields = marketSel;
+  else if (f.pkind === "weights") fields = input("pw_nft", "NFT share of every decision", "%", "30");
+
+  const check = proposalArgs();
+  return `<div class="card card-pad"><h2>New proposal</h2>
+    <div class="pform">
+      <label class="pf wide"><span>Type</span><select id="pf-kind" data-bind="pkind">${kinds.map((k) => `<option value="${k}" ${k === f.pkind ? "selected" : ""}>${KIND_LABEL[k]}</option>`).join("")}</select></label>
+      ${input("ptitle", "Title", "", "What and why, in one line").replace('class="pf"', 'class="pf wide"')}
+      ${fields}
+    </div>
+    ${["params", "list"].includes(f.pkind) ? `<p class="note">Hard limits no vote can pass: liquidation threshold at most 80%, penalty between 2% and 15%, and the threshold may fall at most 5 points per change.</p>` : ""}
+    <div class="vote-row"><span class="${check.error ? "bad-text" : "muted"}">${check.error ? esc(check.error) : `Opens a ${duration(g.cfg.votingPeriod)} vote.`}</span>
+      <button class="btn btn-primary" data-act="gov-propose" ${check.error || state.busy ? "disabled" : ""}>Propose</button></div>
+  </div>`;
+}
+
+// Builds the Propose call from the form, or says what is wrong with it.
+function proposalArgs() {
+  const f = state.form;
+  const titleText = (f.ptitle || "").trim();
+  if (!titleText) return { error: "Give the proposal a title." };
+  if (titleText.length > 200) return { error: "Keep the title under 200 characters." };
+  const m = market(f.pmarket);
+  const risk = () => {
+    const out = [];
+    for (const [k, label, kind] of PARAM_FIELDS) {
+      const raw = String(f[`pf_${k}`] ?? "").trim();
+      const dec = kind === "pct" ? 16 : f.pkind === "list" ? 0 : m[kind].decimals;
+      const v = parseUnits(raw, dec);
+      if (v === null) return { error: `${label}: enter a number.` };
+      out.push(v);
+    }
+    const [maxLtv, lltv, bonus] = out;
+    const pc = 10n ** 16n;
+    if (maxLtv >= lltv) return { error: "The borrow limit must sit below the liquidation threshold." };
+    if (lltv > 80n * pc) return { error: "Liquidation threshold: at most 80%." };
+    if (bonus < 2n * pc || bonus > 15n * pc) return { error: "Liquidation penalty: between 2% and 15%." };
+    if (f.pkind === "params" && m && BigInt(m.params.lltv) - lltv > 5n * pc) return { error: "The liquidation threshold may fall at most 5 points per change." };
+    return { values: out };
+  };
+  switch (f.pkind) {
+    case "params": {
+      if (!m) return { error: "Pick a market." };
+      const r = risk(); if (r.error) return r;
+      return { func: "ProposeParams", args: [titleText, m.id, ...r.values] };
+    }
+    case "list": {
+      const r = risk(); if (r.error) return r;
+      const loan = (f.pl_loan || "").trim(), coll = (f.pl_coll || "").trim(), pool = (f.pl_pool || "").trim(), fee = (f.pl_fee || "").trim();
+      if (!/^gno\.land\/r\/\S+\.\w+$/.test(loan) || !/^gno\.land\/r\/\S+\.\w+$/.test(coll)) return { error: "Tokens: grc20 keys like gno.land/r/<path>.<SYMBOL>." };
+      if (loan === coll) return { error: "The two tokens must differ." };
+      if (!pool.includes(":")) return { error: "Price pool: a pool path like token0:token1:fee." };
+      const win = Math.round(Number(f.pl_window || "30") * 60), dev = Number(f.pl_dev || "200");
+      if (!(win >= 600) || !(dev > 0)) return { error: "Price average at least 10 minutes; spike brake above 0." };
+      if (!/^g1[02-9ac-hj-np-z]{38}$/.test(fee)) return { error: "Fee recipient: a g1 address." };
+      return { func: "ProposeListing", args: [titleText, loan, coll, pool, win, dev, ...r.values, fee] };
+    }
+    case "freeze": case "unfreeze": case "unpause":
+      if (!m) return { error: "Pick a market." };
+      return { func: "ProposeMarketSwitch", args: [titleText, m.id, f.pkind] };
+    case "weights": {
+      const v = parseUnits(String(f.pw_nft ?? "").trim(), 2);
+      if (v === null || v > 10000n) return { error: "NFT share: 0 to 100%." };
+      return { func: "ProposeWeights", args: [titleText, v] };
+    }
+  }
+  return { error: "Pick a proposal type." };
+}
+
+function viewDao() {
+  const g = state.gov;
+  if (!g) return loading();
+  if (g.error) return `<div class="card empty">Governance data unavailable: ${esc(g.error)}</div>`;
+  const c = g.cfg;
+  const nftPct = Number(c.nftBps) / 100;
+  const props = g.props.length ? g.props.map(proposalCard).join("") : `<div class="card empty">No proposals yet. Anyone with a Founding NFT, or ${units(c.proposalTokens, c.tokenDecimals, 0)} ${esc(c.tokenSymbol)} locked, can open one.</div>`;
+  return `<div class="page-head"><div><h1>Governance</h1>
+    <p>Holders decide what Deloan lists, its risk limits and its liquidation penalty. Founding Member NFTs carry ${nftPct}% of every decision and locked ${esc(c.tokenSymbol)} ${100 - nftPct}%. A vote lasts ${duration(c.votingPeriod)} and needs ${Number(c.quorumBps) / 100}% turnout; a passed change then waits in the public timelock before it applies.</p></div></div>
+    <div class="grid-2 gov-top">${powerCard()}${proposeForm() || `<div class="card card-pad"><h2>How a decision is made</h2><div class="explain">
+      <p><b>1. Propose.</b> Anyone holding a Founding NFT or enough locked ${esc(c.tokenSymbol)} opens a proposal.</p>
+      <p><b>2. Vote.</b> NFTs and locked tokens that existed when it opened vote yes, no or abstain. Each counts once.</p>
+      <p><b>3. Count.</b> Each side's share of its voting power, weighted ${nftPct}/${100 - nftPct}. Yes must beat no, with ${Number(c.quorumBps) / 100}% turnout.</p>
+      <p><b>4. Apply.</b> Anyone executes it; risk changes wait out the timelock in public first.</p></div></div>`}</div>
+    <h2 style="margin:28px 0 12px">Proposals</h2>
+    <div class="stack">${props}</div>`;
 }
 
 // ---------- Dashboard and Oracle ----------
@@ -615,7 +888,7 @@ function viewSeason() {
     ${s.finalized ? `<div class="banner" style="margin:0 0 16px;width:100%">The season has ended. Badges and free mints are final.</div>` : ""}
     <div class="card card-pad"><div class="section-title"><h2>Free mints</h2>${wallet.address ? `<span class="muted">You have ${n} badge${n === 1 ? "" : "s"}: <b>${s.mints[n]}</b> free mint${s.mints[n] === 1 ? "" : "s"}</span>` : `<button class="btn btn-sm btn-primary" data-act="connect">Connect to see yours</button>`}</div>
       <div class="mint-steps">${steps}</div>
-      <p class="note">The Founding Member NFT carries rights, not income: a signal vote on what Deloan does next, early access to new markets, and a place on the founders page.</p></div>
+      <p class="note">The Founding Member NFT carries rights, not income: a vote in Deloan governance (NFTs hold 30% of every decision at launch), early access to new markets, and a place on the founders page.</p></div>
     <div class="badge-grid">${badges}</div>
     <div class="grid-2" style="margin-top:16px">
       <div class="card"><div class="card-pad"><h2>Storms</h2><p class="muted" style="margin:6px 0 0">Announced price crashes. Keep your loan healthy to earn Storm Survivor; liquidate the ones who don't.</p></div>
@@ -647,8 +920,9 @@ function render() {
   const r = route();
   document.querySelectorAll(".nav a").forEach((a) =>
     a.classList.toggle("active", a.dataset.route === (r.name === "market" ? "markets" : r.name)));
-  const focused = document.activeElement?.id === "amount";
-  const caret = focused ? document.activeElement.selectionStart : null;
+  const act = document.activeElement;
+  const focusId = act && act.id && ["INPUT", "SELECT", "TEXTAREA"].includes(act.tagName) ? act.id : null;
+  const caret = focusId && act.tagName === "INPUT" ? act.selectionStart : null;
 
   let html = state.error && !state.markets
     ? `<div class="card empty">Cannot reach the chain right now (${esc(state.error)}). Retrying…</div>`
@@ -661,9 +935,9 @@ function render() {
     : viewMarkets();
   $("#app").innerHTML = html;
 
-  if (focused) {
-    const i = $("#amount");
-    if (i) { i.focus(); i.setSelectionRange(caret, caret); }
+  if (focusId) {
+    const i = document.getElementById(focusId);
+    if (i) { i.focus(); if (caret !== null && i.setSelectionRange) i.setSelectionRange(caret, caret); }
   }
   renderHeader();
 }
@@ -727,6 +1001,30 @@ document.addEventListener("click", async (e) => {
       await submit([{ pkg: t.pkg, func: t.func, args: [], gas: 20e6 }]);
       return;
     }
+    if (act.startsWith("gov-") && net.gov && state.gov?.cfg) {
+      const c = state.gov.cfg, gov = (func, args, gas) => ({ pkg: net.gov, func, args, gas });
+      const tokRealm = c.token.slice(0, c.token.lastIndexOf("."));
+      if (act === "gov-vote") await submit([gov("Vote", [el.dataset.id, el.dataset.choice], GAS_GOV.Vote)]);
+      if (act === "gov-execute") await submit([gov("Execute", [el.dataset.id], GAS_GOV.Execute)]);
+      if (act === "gov-apply") await submit([gov("ExecuteQueued", [el.dataset.aid], GAS_GOV.ExecuteQueued)]);
+      if (act === "gov-claim") await submit([{ pkg: net.founders, func: "Claim", args: [el.dataset.n], gas: GAS_GOV.Claim }]);
+      if (act === "gov-lock-max") { state.form.lockAmt = units(state.gov.bal, c.tokenDecimals, c.tokenDecimals).replace(/,/g, ""); render(); }
+      if (act === "gov-lock") {
+        const amount = parseUnits(state.form.lockAmt || "", c.tokenDecimals);
+        if (amount === null || amount <= 0n) return;
+        const calls = [];
+        if (state.gov.allowance < amount) calls.push({ pkg: tokRealm, func: "Approve", args: [c.address, amount], gas: GAS_GOV.Approve });
+        calls.push(gov("Lock", [amount], GAS_GOV.Lock));
+        await submit(calls, () => { state.form.lockAmt = ""; });
+      }
+      if (act === "gov-unlock") await submit([gov("Unlock", [state.gov.voter.locked], GAS_GOV.Unlock)]);
+      if (act === "gov-propose") {
+        const a = proposalArgs();
+        if (a.error) return;
+        await submit([gov(a.func, a.args, GAS_GOV.Propose)], () => { state.form = { pkind: state.form.pkind }; });
+      }
+      return;
+    }
     const r = route();
     if (act === "max" && r.name === "market") {
       const m = market(r.id), pos = state.positions[m.id], cfg = TABS[state.panel.tab];
@@ -755,6 +1053,11 @@ document.addEventListener("click", async (e) => {
 });
 
 document.addEventListener("input", (e) => {
+  if (e.target.dataset.bind) {
+    state.form[e.target.dataset.bind] = e.target.value;
+    render();
+    return;
+  }
   if (e.target.id !== "amount") return;
   state.panel.text = e.target.value;
   render();
@@ -779,6 +1082,7 @@ window.addEventListener("hashchange", async () => {
   window.scrollTo(0, 0);
   if (route().name === "liquidations") { await refreshLiquidations(); render(); }
   if (["season", "dashboard"].includes(route().name)) { await refreshSeason(); render(); }
+  if (route().name === "governance") { await refreshGov(); render(); }
 });
 
 // Reconnect silently if this site was approved before.
@@ -788,5 +1092,6 @@ window.addEventListener("hashchange", async () => {
   if (wallet.installed) {
     try { const r = await window.adena.GetAccount(); if (r.status === "success") await wallet.refresh(); } catch {}
   }
-  setInterval(() => { if (!state.busy && document.activeElement?.id !== "amount") refreshAll(); }, 20000);
+  // Skip the refresh while someone is typing: it would re-render under them.
+  setInterval(() => { if (!state.busy && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)) refreshAll(); }, 20000);
 })();

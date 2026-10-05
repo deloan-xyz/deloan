@@ -171,6 +171,33 @@ tr.me td { background: var(--accent-soft); }
 .kv dt .faint { font-size: 12px; }
 .explain p { margin: 12px 0 0; color: var(--muted); font-size: 14px; line-height: 1.5; }
 .explain b { color: var(--text); }
+.bad-text { color: var(--bad); font-size: 14px; }
+.proposal h3 { margin: 2px 0 0; font-size: 17px; }
+.proposal-what { margin: 12px 0; font-size: 14px; }
+.proposal-what .diff { margin: 6px 0 0; padding-left: 18px; }
+.proposal-what .diff li { margin: 2px 0; }
+.vote-bar { position: relative; display: flex; height: 10px; border-radius: 6px; background: var(--surface-2); overflow: hidden; }
+.vote-bar .y { background: var(--good); }
+.vote-bar .n { background: var(--bad); }
+.vote-bar .a { background: var(--faint); }
+.vote-bar i { position: absolute; top: -2px; bottom: -2px; width: 2px; background: var(--text); opacity: .55; }
+.vote-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; font-size: 13px; color: var(--muted); }
+.vote-legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 6px; }
+.vote-legend i.y { background: var(--good); } .vote-legend i.n { background: var(--bad); } .vote-legend i.a { background: var(--faint); }
+.vote-sides { margin-top: 10px; font-size: 13px; display: grid; gap: 2px; }
+.vote-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.vote-btns { display: flex; gap: 8px; }
+.power-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.lock-field { flex: 1 1 180px; padding: 6px 12px; }
+.lock-field .field-row { margin: 0; }
+.lock-field input { font-size: 18px; }
+.pform { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; margin-top: 12px; }
+.pf { display: grid; gap: 4px; font-size: 12px; color: var(--muted); font-weight: 540; min-width: 0; }
+.pf.wide { grid-column: 1 / -1; }
+.pf input, .pf select { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: 500 14px var(--font); padding: 8px 10px; }
+.pf input:focus, .pf select:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.pf-in { display: flex; align-items: center; gap: 6px; }
+.pf-in em { font-style: normal; color: var(--faint); white-space: nowrap; }
 .section-title { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; gap: 8px; }
 
 .health { display: flex; align-items: baseline; gap: 10px; }
