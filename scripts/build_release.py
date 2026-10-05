@@ -26,7 +26,7 @@ TESTNET_PKGS = ["testnet/pool", "testnet/halt", "testnet/tgns", "testnet/season"
 GNOSWAP_POOL = "gno.land/r/gnoswap/pool"
 GNOSWAP_HALT = "gno.land/r/gnoswap/halt/v1"
 TESTNET_DELAY = "600 // TESTNET BUILD ONLY (mainnet: 24 h / 48 h)"
-TEST_ADMIN = "g1v3jkv6tnw45hgttpv3kkjmjlta047h6l7h2m6v"
+TEST_ADMIN = "g1v3jkcmmpdckkzerdd9h97h6lta047h6lffak4g"
 FORBIDDEN = ["REHEARSAL", "StubSet", "testtokens", TEST_ADMIN]
 ADDR_RE = re.compile(r"^g1[02-9ac-hj-np-z]{38}$")
 

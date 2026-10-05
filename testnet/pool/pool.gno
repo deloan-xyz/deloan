@@ -18,7 +18,7 @@ import (
 )
 
 // owner is rewritten to the deployer by the testnet build.
-const owner = address("g1v3jkv6tnw45hgttpv3kkjmjlta047h6l7h2m6v")
+const owner = address("g1v3jkcmmpdckkzerdd9h97h6lta047h6lffak4g")
 
 // implPath is what GetImplementationPackagePath reports; the markets realm
 // pins it. Rewritten with the namespace.

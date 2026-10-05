@@ -60,7 +60,7 @@ for pkg in p/wmath p/irm p/market p/tickprice r/markets; do
   kind=${pkg%%/*}; name=${pkg#*/}; d="$R/deloan/$kind/deloan/$name"; mkdir -p "$d"
   cp "$SRC/$pkg"/*.gno "$SRC/$pkg/gnomod.toml" "$d/"; rm -f "$d"/*_test.gno
 done
-sed -i "s/g1v3jkv6tnw45hgttpv3kkjmjlta047h6l7h2m6v/$RADMIN/" "$R/deloan/r/deloan/markets/config.gno"
+sed -i "s/g1v3jkcmmpdckkzerdd9h97h6lta047h6lffak4g/$RADMIN/" "$R/deloan/r/deloan/markets/config.gno"
 sed -i -E 's|^(\tMinDelay +int64 = ).*|\160 // REHEARSAL ONLY|; s|^(\tLaunchDelay int64 = ).*|\160 // REHEARSAL ONLY|' \
   "$R/deloan/r/deloan/markets/admin.gno"
 
