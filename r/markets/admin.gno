@@ -32,16 +32,34 @@ const (
 	GracePeriod int64 = 14 * 24 * 3600 // a ready action expires after this
 )
 
+// Hard limits on risk parameters. They bind the owner, and so any governance
+// that becomes the owner: no vote can set a market outside them.
+const (
+	MaxLLTV             uint64 = 800_000_000_000_000_000 // 80%
+	MinLiquidationBonus uint64 = 20_000_000_000_000_000  // 2%: liquidating must pay
+	MaxBonus            uint64 = 150_000_000_000_000_000 // 15%: the penalty a borrower can face
+	// MaxLLTVDrop limits how far one change may lower a market's LLTV, so a
+	// vote can never push a crowd of healthy borrowers into liquidation at
+	// once; a larger cut takes several changes, each behind the timelock.
+	MaxLLTVDrop uint64 = 50_000_000_000_000_000 // 5 percentage points
+	// LiquidationGrace is how long liquidations wait after a market is
+	// unpaused, so borrowers can repay or add collateral first.
+	LiquidationGrace int64 = 3600
+)
+
 var (
-	errNotOwner    = errors.New("markets: caller is not the owner")
-	errNotGuardian = errors.New("markets: caller is not the guardian or owner")
-	errNotPending  = errors.New("markets: caller is not the pending owner")
-	errBadAddress  = errors.New("markets: invalid address")
-	errNoAction    = errors.New("markets: no such queued action")
-	errNotReady    = errors.New("markets: action is still inside its timelock")
-	errExpired     = errors.New("markets: action expired; queue it again")
-	errDelay       = errors.New("markets: delay outside [MinDelay, MaxDelay]")
-	errNoVeto      = errors.New("markets: the guardian cannot cancel a guardian or owner change")
+	errNotOwner         = errors.New("markets: caller is not the owner")
+	errNotGuardian      = errors.New("markets: caller is not the guardian or owner")
+	errNotPending       = errors.New("markets: caller is not the pending owner")
+	errBadAddress       = errors.New("markets: invalid address")
+	errNoAction         = errors.New("markets: no such queued action")
+	errNotReady         = errors.New("markets: action is still inside its timelock")
+	errExpired          = errors.New("markets: action expired; queue it again")
+	errDelay            = errors.New("markets: delay outside [MinDelay, MaxDelay]")
+	errNoVeto           = errors.New("markets: the guardian cannot cancel a guardian or owner change")
+	errBounds           = errors.New("markets: parameters outside the hard limits (LLTV <= 80%, bonus 2% to 15%)")
+	errLLTVDrop         = errors.New("markets: LLTV may drop at most 5 points per change")
+	errLiquidationGrace = errors.New("markets: liquidations resume one hour after an unpause")
 )
 
 var (
@@ -50,7 +68,7 @@ var (
 	pendingOwner address
 	delay        int64 = LaunchDelay
 
-	queue        = avl.NewTree() // padded id -> *action
+	queue               = avl.NewTree() // padded id -> *action
 	nextActionID uint64 = 1
 )
 
@@ -115,7 +133,37 @@ func buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 	if err := p.Validate(); err != nil {
 		panic(err)
 	}
+	if p.LLTV > MaxLLTV || p.LiquidationBonus < MinLiquidationBonus || p.LiquidationBonus > MaxBonus {
+		panic(errBounds)
+	}
 	return p
+}
+
+// mustNotDropTooFar rejects a new LLTV more than MaxLLTVDrop below the current one.
+func mustNotDropTooFar(current, next uint64) {
+	if next+MaxLLTVDrop < current {
+		panic(errLLTVDrop)
+	}
+}
+
+// CheckParams reports whether a parameter set would be accepted for a new
+// market ("" if so, otherwise the reason). For governance front ends.
+func CheckParams(maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
+	supplyCap, borrowCap, collateralCap int64,
+	irmBase, irmSlope1, irmSlope2, irmKink uint64,
+) (reason string) {
+	defer func() {
+		if r := recover(); r != nil {
+			if err, ok := r.(error); ok {
+				reason = err.Error()
+			} else {
+				reason = "invalid parameters"
+			}
+		}
+	}()
+	buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor, supplyCap, borrowCap, collateralCap,
+		irmBase, irmSlope1, irmSlope2, irmKink)
+	return ""
 }
 
 func enqueue(a *action) uint64 {
@@ -157,8 +205,10 @@ func Pause(cur realm, marketID uint64) {
 // withdrawals, so making users wait out the timelock would hurt them.
 func Unpause(cur realm, marketID uint64) {
 	assertOwner(cur)
-	mustGet(marketID).M.Paused = false
-	chain.Emit("Pause", "market", key(marketID), "paused", "false")
+	e := mustGet(marketID)
+	e.M.Paused = false
+	e.LiquidationsFrom = now() + LiquidationGrace
+	chain.Emit("Pause", "market", key(marketID), "paused", "false", "liquidations_from", fmtInt(e.LiquidationsFrom))
 }
 
 // PauseAll pauses every market in one call.
@@ -232,7 +282,7 @@ func QueueSetParams(cur realm, marketID uint64,
 	irmBase, irmSlope1, irmSlope2, irmKink uint64,
 ) uint64 {
 	assertOwner(cur)
-	mustGet(marketID)
+	mustNotDropTooFar(mustGet(marketID).M.Params.LLTV, lltv)
 	return enqueue(&action{
 		Kind: kindSetParams, MarketID: marketID,
 		Params: buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor,
@@ -325,6 +375,8 @@ func Execute(cur realm, actionID uint64) uint64 {
 		})
 	case kindSetParams:
 		m := mustGet(a.MarketID).M
+		// Re-checked against the LLTV in force now: two queued cuts must not stack.
+		mustNotDropTooFar(m.Params.LLTV, a.Params.LLTV)
 		m.Accrue(t) // interest up to now is charged at the old rates
 		m.Params = a.Params
 	case kindSetOracle:

@@ -54,6 +54,7 @@ func marketJSON(e *entry) string {
 	b.raw("oracle", oracleJSON(e, q))
 	b.boolean("frozen", m.Frozen)
 	b.boolean("paused", m.Paused)
+	b.num("liquidationsFrom", fmtInt(e.LiquidationsFrom))
 	b.num("positions", strconv.Itoa(m.PositionCount()))
 	b.num("lastUpdate", fmtInt(m.LastUpdate))
 	b.num("now", fmtInt(t))
@@ -160,7 +161,7 @@ func PositionJSON(marketID uint64, account address) string {
 	room = wmath.Min(room, zeroSub(supplied, borrowed))
 	room = wmath.Min(room, zeroSub(wmath.U(uint64(p.BorrowCap)), borrowed))
 	b.str("maxBorrow", room.Dec())
-	b.boolean("liquidatable", !m.Paused && m.IsLiquidatableAt(t, account, q.Price))
+	b.boolean("liquidatable", e.liquidationsOpen(t) && m.IsLiquidatableAt(t, account, q.Price))
 	return b.end()
 }
 
@@ -207,7 +208,7 @@ func LiquidatableJSON(marketID uint64, after string, limit int) string {
 		}
 		scanned++
 		next = a.String()
-		if q.Err == nil && !m.Paused && m.IsLiquidatableAt(t, a, q.Price) {
+		if q.Err == nil && e.liquidationsOpen(t) && m.IsLiquidatableAt(t, a, q.Price) {
 			var b jb
 			b.obj()
 			b.str("account", a.String())
@@ -227,6 +228,7 @@ func LiquidatableJSON(marketID uint64, after string, limit int) string {
 	b.str("next", next)
 	b.str("oracle", map[bool]string{true: "ok", false: "unavailable"}[q.Err == nil])
 	b.boolean("paused", m.Paused)
+	b.num("liquidationsFrom", fmtInt(e.LiquidationsFrom))
 	return b.end()
 }
 
@@ -273,10 +275,10 @@ func (b *jb) key(k string) {
 	b.sb.WriteString(strconv.Quote(k) + ":")
 }
 
-func (b *jb) str(k, v string)       { b.key(k); b.sb.WriteString(jsonString(v)) }
-func (b *jb) num(k, v string)       { b.key(k); b.sb.WriteString(v) }
-func (b *jb) raw(k, v string)       { b.key(k); b.sb.WriteString(v) }
-func (b *jb) null(k string)         { b.key(k); b.sb.WriteString("null") }
+func (b *jb) str(k, v string) { b.key(k); b.sb.WriteString(jsonString(v)) }
+func (b *jb) num(k, v string) { b.key(k); b.sb.WriteString(v) }
+func (b *jb) raw(k, v string) { b.key(k); b.sb.WriteString(v) }
+func (b *jb) null(k string)   { b.key(k); b.sb.WriteString("null") }
 func (b *jb) boolean(k string, v bool) {
 	b.key(k)
 	if v {

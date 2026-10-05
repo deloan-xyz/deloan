@@ -35,10 +35,17 @@ type entry struct {
 	// pay out another market's tokens, even if its engine were wrong.
 	LoanCash       int64
 	CollateralCash int64
+
+	// LiquidationsFrom holds liquidations off until this time after an
+	// unpause (LiquidationGrace), so borrowers get to act first.
+	LiquidationsFrom int64
 }
 
+// liquidationsOpen reports whether liquidations may run in e at time t.
+func (e *entry) liquidationsOpen(t int64) bool { return !e.M.Paused && t >= e.LiquidationsFrom }
+
 var (
-	marketsByID = avl.NewTree() // padded id -> *entry
+	marketsByID        = avl.NewTree() // padded id -> *entry
 	nextID      uint64 = 1
 )
 
@@ -168,6 +175,9 @@ func repay(cur realm, marketID uint64, borrower address, amount int64) {
 // the liquidation bonus. Anyone may call it; it fails on healthy positions.
 func Liquidate(cur realm, marketID uint64, borrower address, amount int64) {
 	e := mustGet(marketID)
+	if now() < e.LiquidationsFrom {
+		panic(errLiquidationGrace)
+	}
 	liquidator := cur.Previous().Address()
 	res := e.M.Liquidate(now(), borrower, amount, e.Oracle.priceForLiquidation())
 	pull(cur, e.LoanToken, liquidator, res.Repaid, &e.LoanCash)
