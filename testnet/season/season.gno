@@ -29,7 +29,7 @@ const owner = address("g1v3jkcmmpdckkzerdd9h97h6lta047h6lffak4g")
 var badgeOrder = []string{"explorer", "survivor", "liquidator", "bughunter"}
 
 var badgeInfo = map[string][2]string{
-	"explorer":   {"Explorer", "Supplied, posted collateral, borrowed and repaid, in both markets"},
+	"explorer":   {"Explorer", "Supplied, posted collateral, borrowed and repaid, in every market"},
 	"survivor":   {"Storm Survivor", "Held an open loan through a price storm without being liquidated"},
 	"liquidator": {"Liquidator", "Completed at least one liquidation"},
 	"bughunter":  {"Bug Hunter", "Reported a valid bug"},

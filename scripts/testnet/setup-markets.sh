@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
-# Create the stand-in pool and both markets on a testnet build.
+# Create the stand-in pools and the four markets on a testnet build.
 #
 #   RPC=https://rpc.onyx.testnets.gno.land:443 CHAINID=onyx-1 KEYHOME=<dir> KEY=<name> \
-#     ./setup-markets.sh pool      # stand-in pool at today's GNOT/GNS price
-#   ... ./setup-markets.sh queue   # queue both markets (testnet timelock: 10 min)
+#     ./setup-markets.sh pool      # stand-in pools (GNOT/GNS at today's price, GNOT/TUSD)
+#   ... ./setup-markets.sh queue   # queue the markets (testnet timelock: 10 min)
 #   ... ./setup-markets.sh execute # after the delay
 #
 # The pool pairs TGNS (the testnet stand-in for GNS) with wugnot. TGNS's
 # path sorts before wugnot's, so it is token0 and the tick is GNOT per TGNS:
 # -13905 is 1 GNOT = 4.0165 TGNS, mainnet's price on 2026-09-29.
+#
+# TUSD (a test dollar) also sorts before wugnot. There is no dollar price for
+# GNOT anywhere on chain, so its pool starts at tick 0: 1 GNOT = 1 TUSD, a
+# round made-up figure. Markets 3 and 4 preview dollar lending; no stablecoin
+# exists on gno.land mainnet yet.
 set -e
 : "${RPC:?}" "${CHAINID:?}" "${KEYHOME:?}" "${KEY:?}"
 GK=${DELOAN_GNOKEY:-gnokey}
@@ -19,6 +24,8 @@ MKT=$BASE/markets
 TGNS=$BASE/testnet/tgns.TGNS
 WUGNOT=gno.land/r/gnoland/wugnot.wugnot
 POOLP="$TGNS:$WUGNOT:3000"
+TUSD=$BASE/testnet/tusd.TUSD
+POOLU="$TUSD:$WUGNOT:3000"
 WINDOW=600
 
 call() {
@@ -38,18 +45,21 @@ call() {
 case "${1:-}" in
 pool)
   call $BASE/testnet/pool CreatePool "$POOLP" -13905
-  echo "pool created; markets can price it after $WINDOW s"
+  call $BASE/testnet/pool CreatePool "$POOLU" 0
+  echo "pools created; markets can price them after $WINDOW s"
   ;;
 queue)
   RISK=(400000000000000000 550000000000000000 100000000000000000 500000000000000000 100000000000000000)
   IRM=(20000000000000000 50000000000000000 3000000000000000000 800000000000000000)
   call $MKT QueueCreateMarket "$TGNS" "$WUGNOT" "$POOLP" $WINDOW 200 "${RISK[@]}" 500000000000 225000000000 250000000000 "${IRM[@]}" "$NS"
   call $MKT QueueCreateMarket "$WUGNOT" "$TGNS" "$POOLP" $WINDOW 200 "${RISK[@]}" 100000000000 35000000000 600000000000 "${IRM[@]}" "$NS"
+  # Dollar markets: borrow TUSD against GNOT, and GNOT against TUSD.
+  call $MKT QueueCreateMarket "$TUSD" "$WUGNOT" "$POOLU" $WINDOW 200 "${RISK[@]}" 1000000000000 500000000000 2000000000000 "${IRM[@]}" "$NS"
+  call $MKT QueueCreateMarket "$WUGNOT" "$TUSD" "$POOLU" $WINDOW 200 "${RISK[@]}" 500000000000 250000000000 2000000000000 "${IRM[@]}" "$NS"
   echo "queued; executable in 10 min"
   ;;
 execute)
-  call $MKT Execute 1
-  call $MKT Execute 2
+  for id in 1 2 3 4; do call $MKT Execute $id; done
   ;;
 *) echo "usage: $0 pool|queue|execute" >&2; exit 2 ;;
 esac

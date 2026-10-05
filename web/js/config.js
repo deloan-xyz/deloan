@@ -5,7 +5,10 @@ const DEPLOYER = "g1vfkv284vqp2pcvu4yvsws4rp3px35p3rfn2g29";
 const TESTNET_DEPLOYER = "g1uqwd88t53gl2trq4et9wh0z085y4308kjz04xx";
 const testnetBase = `gno.land/r/${TESTNET_DEPLOYER}/deloan`;
 const testnetFaucets = {
-  token: { pkg: `${testnetBase}/testnet/tgns`, func: "Faucet", symbol: "TGNS", amount: 10_000_000_000n, decimals: 6, every: "hour" },
+  tokens: [
+    { pkg: `${testnetBase}/testnet/tgns`, func: "Faucet", symbol: "TGNS", amount: 10_000_000_000n, decimals: 6, every: "hour", note: "stands in for GNS" },
+    { pkg: `${testnetBase}/testnet/tusd`, func: "Faucet", symbol: "TUSD", amount: 2_500_000_000n, decimals: 6, every: "hour", note: "is a test dollar" },
+  ],
 };
 
 export const NETWORKS = {

@@ -13,7 +13,7 @@ Usage: build_release.py --deployer g1... --commit SHA --out DIR [--network mainn
 - prints the sha256 of every output file, to compare with what is deployed
 
 --network onyx builds a TESTNET release for a chain without GnoSwap: it adds
-the stand-ins in testnet/ (price pool, halt switch, TGNS token), points the
+the stand-ins in testnet/ (price pool, halt switch, TGNS and TUSD tokens), points the
 markets realm's two GnoSwap imports at them, and shortens the timelock to
 10 minutes. A mainnet build refuses to contain any of that.
 
@@ -22,7 +22,7 @@ The output tree is then deployed with deploy_tree.py.
 import argparse, hashlib, os, re, shutil, subprocess, sys
 
 PKGS = ["p/wmath", "p/irm", "p/market", "p/tickprice", "r/markets"]
-TESTNET_PKGS = ["testnet/pool", "testnet/halt", "testnet/tgns", "testnet/season"]
+TESTNET_PKGS = ["testnet/pool", "testnet/halt", "testnet/tgns", "testnet/tusd", "testnet/season"]
 GNOSWAP_POOL = "gno.land/r/gnoswap/pool"
 GNOSWAP_HALT = "gno.land/r/gnoswap/halt/v1"
 TESTNET_DELAY = "600 // TESTNET BUILD ONLY (mainnet: 24 h / 48 h)"

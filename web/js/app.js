@@ -78,14 +78,14 @@ async function refreshAll() {
   await refreshMarkets();
   await refreshUser();
   if (route().name === "liquidations") await refreshLiquidations();
-  if (route().name === "season") await refreshSeason();
+  if (["season", "dashboard"].includes(route().name)) await refreshSeason();
   render();
 }
 
 // ---------- helpers ----------
 
 const market = (id) => state.markets?.find((m) => String(m.id) === String(id));
-const tokIcon = (t) => `<span class="tok tok-${{ GNOT: "GNOT", GNS: "GNS", TGNS: "GNS" }[t.symbol] || "other"}" title="${esc(t.symbol)}">${esc(t.symbol.slice(0, 4))}</span>`;
+const tokIcon = (t) => `<span class="tok tok-${{ GNOT: "GNOT", GNS: "GNS", TGNS: "GNS", TUSD: "USD" }[t.symbol] || "other"}" title="${esc(t.symbol)}">${esc(t.symbol.slice(0, 4))}</span>`;
 const priceLine = (m) => m.oracle.price
   ? `1 ${esc(m.collateral.symbol)} = ${price(m.oracle.price, m.loan.decimals, m.collateral.decimals)} ${esc(m.loan.symbol)}`
   : "Price pending";
@@ -174,15 +174,15 @@ function viewMarkets() {
 function faucetCard() {
   const f = net.faucets;
   if (!f) return "";
-  const t = f.token;
+  const ok = wallet.address && !wallet.wrongNetwork;
   return `<div class="card card-pad faucet">
     <div><h3>Testnet: get tokens to try it</h3>
-    <p class="muted">These tokens have no value. ${esc(t.symbol)} stands in for GNS on this testnet.</p></div>
+    <p class="muted">These tokens have no value. ${f.tokens.map((t) => `${esc(t.symbol)} ${esc(t.note)}`).join("; ")}.</p></div>
     <div class="faucet-actions">
       ${f.gnot ? `<a class="btn" href="${esc(f.gnot)}" target="_blank" rel="noopener">Get GNOT ↗</a>` : ""}
-      <button class="btn btn-primary" data-act="faucet" ${wallet.address && !wallet.wrongNetwork ? "" : "disabled"}>Get ${units(t.amount, t.decimals, 0)} ${esc(t.symbol)}</button>
+      ${f.tokens.map((t, i) => `<button class="btn btn-primary" data-act="faucet" data-i="${i}" ${ok ? "" : "disabled"}>Get ${units(t.amount, t.decimals, 0)} ${esc(t.symbol)}</button>`).join("")}
     </div>
-    <div class="note">${wallet.address ? `The ${esc(t.symbol)} faucet gives once an ${esc(t.every)} per address.` : "Connect a wallet to use the faucet."}</div>
+    <div class="note">${wallet.address ? "Each faucet gives once an hour per address." : "Connect a wallet to use the faucets."}</div>
   </div>`;
 }
 
@@ -418,6 +418,163 @@ function duration(sec) {
   return `${sec} seconds`;
 }
 
+// ---------- Dashboard and Oracle ----------
+
+// Whole loan tokens per whole collateral token at a market's oracle price.
+const priceNum = (m) => m.oracle.price ? Number(BigInt(m.oracle.price)) / 1e36 * 10 ** (m.collateral.decimals - m.loan.decimals) : null;
+const sym = (t) => t.wrapsNative ? "GNOT" : t.symbol;
+const wholes = (v, t) => Number(BigInt(v)) / 10 ** t.decimals;
+
+// Every token the markets use, valued in GNOT through the markets' own
+// oracle prices (the protocol's only price source; there is no USD on chain).
+function valuation() {
+  const tokens = {};
+  for (const m of state.markets || []) { tokens[m.loan.key] = m.loan; tokens[m.collateral.key] = m.collateral; }
+  const ref = Object.values(tokens).find((t) => t.wrapsNative);
+  const rate = {};
+  if (ref) rate[ref.key] = 1;
+  for (let changed = true; changed;) {
+    changed = false;
+    for (const m of state.markets || []) {
+      const p = priceNum(m);
+      if (!p) continue;
+      if (rate[m.loan.key] != null && rate[m.collateral.key] == null) { rate[m.collateral.key] = p * rate[m.loan.key]; changed = true; }
+      if (rate[m.collateral.key] != null && rate[m.loan.key] == null) { rate[m.loan.key] = rate[m.collateral.key] / p; changed = true; }
+    }
+  }
+  const value = (v, t) => rate[t.key] == null ? null : wholes(v, t) * rate[t.key];
+  return { tokens, ref, rate, value };
+}
+
+const gnot = (n) => n == null ? "n/a" : `${n.toLocaleString("en-US", { maximumFractionDigits: n >= 1000 ? 0 : 2 })} GNOT`;
+const sum = (xs) => xs.some((x) => x == null) ? null : xs.reduce((a, b) => a + b, 0);
+const stat = (label, value, sub = "") => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="stat-sub">${sub}</div></div>`;
+
+function viewDashboard() {
+  if (!state.markets) return loading();
+  const v = valuation();
+  const ms = state.markets;
+  const proto = `<div class="stats">
+    ${stat("Total lent", gnot(sum(ms.map((m) => v.value(m.supplied, m.loan)))), "across all markets")}
+    ${stat("Total borrowed", gnot(sum(ms.map((m) => v.value(m.borrowed, m.loan)))), "across all markets")}
+    ${stat("Total collateral", gnot(sum(ms.map((m) => v.value(m.collateralTotal, m.collateral)))), "locked as security")}
+    ${stat("Markets", ms.length, `${ms.filter((m) => !m.paused && !m.frozen).length} active`)}
+  </div>`;
+  const head = `<div class="page-head"><div><h1>Dashboard</h1>
+    <p>Your money in Deloan at a glance. Values are in GNOT at the protocol's own oracle prices.</p></div></div>`;
+  if (!wallet.address) {
+    return `${head}<h2 style="margin:0 0 12px">Protocol</h2>${proto}<div class="card empty">Connect your wallet to see your net worth, positions and badges.
+      <div style="margin-top:12px"><button class="btn btn-primary" data-act="connect">Connect wallet</button></div></div>`;
+  }
+
+  // Wallet: every market token, with native GNOT folded into the wrapped one.
+  const held = Object.values(v.tokens).map((t) => {
+    let bal = BigInt(state.tokens[t.key]?.balance || "0");
+    if (t.wrapsNative) bal += state.native;
+    return { t, bal };
+  });
+  const rows = ms.map((m) => ({ m, p: state.positions[m.id] })).filter((r) => r.p);
+  const walletV = sum(held.map((h) => v.value(h.bal, h.t)));
+  const lentV = sum(rows.map((r) => v.value(r.p.supplied, r.m.loan)));
+  const collV = sum(rows.map((r) => v.value(r.p.collateral, r.m.collateral)));
+  const debtV = sum(rows.map((r) => v.value(r.p.debt, r.m.loan)));
+  const worth = [walletV, lentV, collV, debtV].includes(null) ? null : walletV + lentV + collV - debtV;
+  const hfs = rows.filter((r) => r.p.healthFactor).map((r) => BigInt(r.p.healthFactor));
+  const lowest = hfs.length ? hfs.reduce((a, b) => (b < a ? b : a)) : null;
+
+  const mine = `<div class="stats">
+    ${stat("Net worth", gnot(worth), "wallet + lent + collateral − debt")}
+    ${stat("Lent", gnot(lentV), "earning interest")}
+    ${stat("Collateral", gnot(collV), "securing your loans")}
+    ${stat("Borrowed", gnot(debtV), lowest === null ? "no open loans" : `lowest health ${ratio(lowest)}`)}
+  </div>`;
+
+  const active = rows.filter((r) => BigInt(r.p.supplied) > 0n || BigInt(r.p.collateral) > 0n || BigInt(r.p.debt) > 0n);
+  const positions = active.length ? `<div class="table-wrap"><table><thead><tr><th>Market</th><th class="r">Lent</th><th class="r">Collateral</th><th class="r">Debt</th><th class="r">Health</th></tr></thead><tbody>
+    ${active.map(({ m, p }) => `<tr><td><a href="#/market/${m.id}">${title(m)}</a></td>
+      <td class="r">${amt(p.supplied, m.loan, 2)}</td><td class="r">${amt(p.collateral, m.collateral, 2)}</td><td class="r">${amt(p.debt, m.loan, 2)}</td>
+      <td class="r">${p.healthFactor ? `<span class="badge ${hfClass(p.healthFactor)}">${ratio(p.healthFactor)}</span>` : `<span class="muted">no loan</span>`}</td></tr>`).join("")}
+    </tbody></table></div>` : `<div class="empty">No positions yet. <a href="#/">Open a market</a> to lend or borrow.</div>`;
+
+  const walletTable = `<div class="table-wrap"><table><tbody>
+    ${held.map(({ t, bal }) => `<tr><td><span class="asset">${tokIcon(t)}${esc(sym(t))}</span></td><td class="r">${units(bal, t.decimals, 2)}</td><td class="r muted">${gnot(v.value(bal, t))}</td></tr>`).join("")}
+    </tbody></table></div>`;
+
+  let badges = "";
+  const s = state.season;
+  if (net.season && s && !s.error) {
+    const got = new Set((state.holder?.awards || []).map((a) => a.badge));
+    badges = `<div class="card"><div class="card-pad section-title" style="margin:0"><h2>Badges earned</h2><a class="muted" href="#/season">Season →</a></div>
+      <div class="card-pad" style="padding-top:0"><div class="badge-row">${s.badges.map((b) => `<span class="badge${got.has(b.id) ? " good" : ""}" title="${esc(b.how)}">${BADGE_ICON[b.id] || "★"} ${esc(b.name)}</span>`).join("")}</div>
+      <p class="note">${got.size} of ${s.badges.length} badges: <b>${s.mints[got.size]}</b> free mint${s.mints[got.size] === 1 ? "" : "s"} of the Founding Member NFT.</p></div></div>`;
+  }
+
+  return `${head}${mine}
+    <div class="stack">
+      <div class="card"><div class="card-pad"><h2>Your positions</h2></div>${positions}</div>
+      ${badges ? `<div class="grid-2"><div class="card"><div class="card-pad"><h2>Wallet</h2></div>${walletTable}</div>${badges}</div>`
+        : `<div class="card"><div class="card-pad"><h2>Wallet</h2></div>${walletTable}</div>`}
+    </div>
+    <h2 style="margin:24px 0 12px">Protocol</h2>${proto}`;
+}
+
+// Ticks to a percentage move: price = 1.0001^tick.
+const tickPct = (ticks) => (Math.pow(1.0001, Math.abs(ticks)) - 1) * 100;
+
+function viewOracle() {
+  if (!state.markets) return loading();
+  const v = valuation();
+  const assets = Object.values(v.tokens).filter((t) => t !== v.ref).map((t) => {
+    const r = v.rate[t.key];
+    return `<tr><td><span class="asset">${tokIcon(t)}${esc(sym(t))}</span></td>
+      <td class="r num">${r == null ? "n/a" : `${r.toLocaleString("en-US", { maximumFractionDigits: 6 })} GNOT`}</td>
+      <td class="r num">${r ? `${(1 / r).toLocaleString("en-US", { maximumFractionDigits: 4 })} ${esc(sym(t))}` : "n/a"}</td></tr>`;
+  }).join("");
+
+  // One feed per pool: both directions of a pair read the same pool.
+  const pools = {};
+  for (const m of state.markets) (pools[m.oracle.pool] ||= []).push(m);
+  const feeds = Object.values(pools).map((ms) => {
+    const m = ms[0], o = m.oracle, pn = priceNum(m);
+    let spot = null, gap = null;
+    if (pn) {
+      // Pool paths list token0 first; price = 1.0001^tick is token1 per token0.
+      const t0 = o.pool.split(":")[0];
+      const sign = t0 === m.collateral.key || t0 === m.collateral.realm ? 1 : -1;
+      spot = pn * Math.pow(1.0001, sign * (o.spotTick - o.twapTick));
+      gap = tickPct(o.spotTick - o.twapTick);
+    }
+    const limit = tickPct(o.maxDeviation);
+    const n = (x) => x.toLocaleString("en-US", { maximumFractionDigits: 4 });
+    const both = (x) => x == null ? "n/a" : `1 ${esc(sym(m.collateral))} = ${n(x)} ${esc(sym(m.loan))}<div class="muted">1 ${esc(sym(m.loan))} = ${n(1 / x)} ${esc(sym(m.collateral))}</div>`;
+    return `<div class="card"><div class="card-pad section-title" style="margin:0"><h2>${esc(sym(m.collateral))} / ${esc(sym(m.loan))}</h2>${oracleBadge(m)}</div>
+      <div class="card-pad" style="padding-top:0"><dl class="kv">
+        <dt>Oracle price<div class="faint">${Math.round(o.window / 60)}-minute average, used for liquidations</div></dt><dd><b>${both(pn)}</b></dd>
+        <dt>Live pool price</dt><dd>${both(spot)}</dd>
+        <dt>Gap, live vs average<div class="faint">new loans pause above ${limit.toFixed(2)}%</div></dt><dd>${gap == null ? "n/a" : gap > limit ? `<span class="badge bad">${gap.toFixed(2)}%</span>` : `${gap.toFixed(2)}%`}</dd>
+        ${o.reason ? `<dt>Why paused</dt><dd>${esc(o.reason)}</dd>` : ""}
+      </dl>
+      <p class="note">Used by ${ms.map((x) => `<a href="#/market/${x.id}">${title(x)}</a>`).join(" and ")}.</p>
+      <div class="mono faint" style="font-size:12px;overflow-wrap:anywhere">${esc(o.pool)}</div></div></div>`;
+  }).join("");
+
+  const win = Math.round((state.markets[0]?.oracle.window || 1800) / 60);
+  return `<div class="page-head"><div><h1>Oracle</h1>
+    <p>The prices Deloan uses, read live from the contract. Every price comes from the on-chain trading pool, averaged over time so a sudden spike cannot liquidate anyone.</p></div></div>
+    <div class="grid-2">
+      <div class="card"><div class="card-pad"><h2>Asset prices</h2><p class="muted" style="margin:6px 0 0">In GNOT, at the oracle's average price.</p></div>
+        ${assets ? `<div class="table-wrap"><table><thead><tr><th>Asset</th><th class="r">Price</th><th class="r">Per 1 GNOT</th></tr></thead><tbody>${assets}</tbody></table></div>` : `<div class="empty">No prices yet.</div>`}</div>
+      <div class="card card-pad"><h2>How prices protect you</h2><div class="explain">
+        <p><b>Time-averaged.</b> Liquidations use the ${win}-minute average, never the live price, so one large trade or a brief wick cannot trigger them.</p>
+        <p><b>Spike brake.</b> If the live price runs away from the average, new borrowing and collateral withdrawals pause until it settles. Repaying and adding collateral always work.</p>
+        <p><b>Fails closed.</b> If the pool is halted, lacks price history, or its code is swapped, the feed pauses rather than guess, and liquidations wait.</p>
+        <p><b>Isolated.</b> Each market has its own settings, so a problem in one cannot spread to another.</p>
+      </div></div>
+    </div>
+    <h2 style="margin:24px 0 12px">Feeds</h2>
+    <div class="grid-2">${feeds}</div>`;
+}
+
 // ---------- Season (testnet only) ----------
 // Plain symbols every font has: emoji render as empty boxes on some devices.
 const BADGE_ICON = { explorer: "◎", survivor: "☂", liquidator: "⚡", bughunter: "⚑" };
@@ -478,6 +635,8 @@ function route() {
   const h = location.hash.replace(/^#\/?/, "");
   const [a, b] = h.split("/");
   if (a === "market" && b) return { name: "market", id: b };
+  if (a === "dashboard") return { name: "dashboard" };
+  if (a === "oracle") return { name: "oracle" };
   if (a === "liquidations") return { name: "liquidations" };
   if (a === "governance") return { name: "governance" };
   if (a === "season" && net.season) return { name: "season" };
@@ -494,6 +653,8 @@ function render() {
   let html = state.error && !state.markets
     ? `<div class="card empty">Cannot reach the chain right now (${esc(state.error)}). Retrying…</div>`
     : r.name === "market" ? viewMarket(r.id)
+    : r.name === "dashboard" ? viewDashboard()
+    : r.name === "oracle" ? viewOracle()
     : r.name === "liquidations" ? viewLiquidations()
     : r.name === "governance" ? viewGovernance()
     : r.name === "season" ? viewSeason()
@@ -562,7 +723,7 @@ document.addEventListener("click", async (e) => {
     if (act === "switch") { await wallet.switchNetwork(); return; }
     if (act === "reload-liq") { await refreshLiquidations(); render(); return; }
     if (act === "faucet" && net.faucets) {
-      const t = net.faucets.token;
+      const t = net.faucets.tokens[Number(el.dataset.i) || 0];
       await submit([{ pkg: t.pkg, func: t.func, args: [], gas: 20e6 }]);
       return;
     }
@@ -617,7 +778,7 @@ window.addEventListener("hashchange", async () => {
   render();
   window.scrollTo(0, 0);
   if (route().name === "liquidations") { await refreshLiquidations(); render(); }
-  if (route().name === "season") { await refreshSeason(); render(); }
+  if (["season", "dashboard"].includes(route().name)) { await refreshSeason(); render(); }
 });
 
 // Reconnect silently if this site was approved before.
