@@ -22,7 +22,12 @@ The output tree is then deployed with deploy_tree.py.
 import argparse, hashlib, os, re, shutil, subprocess, sys
 
 PKGS = ["p/wmath", "p/irm", "p/market", "p/tickprice", "r/markets"]
-TESTNET_PKGS = ["testnet/pool", "testnet/halt", "testnet/tgns", "testnet/tusd", "testnet/season"]
+TESTNET_PKGS = ["testnet/pool", "testnet/halt", "testnet/tgns", "testnet/tusd", "testnet/tdln", "testnet/season"]
+# Governance votes with a token: testnet builds use the TDLN stand-in; a
+# mainnet build includes governance only when given the real token's key.
+GOV_PKGS = ["r/founders", "r/gov"]
+GOV_TOKEN_SRC = 'const govToken = "gno.land/r/deloan/testnet/tdln.TDLN"'
+TESTNET_VOTING = "3600 // TESTNET BUILD ONLY (mainnet: 1 day minimum, 5 days at launch)"
 GNOSWAP_POOL = "gno.land/r/gnoswap/pool"
 GNOSWAP_HALT = "gno.land/r/gnoswap/halt/v1"
 TESTNET_DELAY = "600 // TESTNET BUILD ONLY (mainnet: 24 h / 48 h)"
@@ -37,6 +42,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--commit", required=True, help="the audited commit; HEAD must equal it")
     ap.add_argument("--network", choices=["mainnet", "onyx"], default="mainnet")
+    ap.add_argument("--gov-token", help="mainnet: grc20reg key of the governance token; without it governance is left out")
     a = ap.parse_args()
     if not ADDR_RE.match(a.deployer):
         sys.exit(f"not a g1 address: {a.deployer}")
@@ -66,9 +72,19 @@ def main():
         text = text.replace(f'"{GNOSWAP_POOL}"', '"gno.land/r/deloan/testnet/pool"')
         text = re.sub(r"^(\tMinDelay +int64 = ).*$", rf"\g<1>{TESTNET_DELAY}", text, flags=re.M)
         text = re.sub(r"^(\tLaunchDelay int64 = ).*$", rf"\g<1>{TESTNET_DELAY}", text, flags=re.M)
+        text = re.sub(r"^(\t(?:LaunchVotingPeriod|MinVotingPeriod)\s+int64\s+= ).*$", rf"\g<1>{TESTNET_VOTING}", text, flags=re.M)
         return text
 
-    for pkg in PKGS + (TESTNET_PKGS if testnet else []):
+    if testnet:
+        pkgs = PKGS + TESTNET_PKGS + GOV_PKGS
+    elif a.gov_token:
+        if not re.match(r"^gno\.land/r/[a-z0-9_/]+\.[A-Za-z0-9]+$", a.gov_token):
+            sys.exit(f"--gov-token must be a grc20reg key like gno.land/r/<ns>/<pkg>.<SYMBOL>: {a.gov_token}")
+        pkgs = PKGS + GOV_PKGS
+    else:
+        pkgs = PKGS
+        print("note: governance left out (no --gov-token); the markets stay with the deployer key", file=sys.stderr)
+    for pkg in pkgs:
         parts = pkg.split("/")
         kind, name = ("r", "/".join(parts)) if parts[0] == "testnet" else (parts[0], parts[1])
         dst = os.path.join(a.out, kind, a.deployer, "deloan", name)
@@ -79,6 +95,8 @@ def main():
             text = open(os.path.join(src, pkg, f)).read()
             if testnet:
                 text = testnet_rewrite(text)
+            elif GOV_TOKEN_SRC in text:
+                text = text.replace(GOV_TOKEN_SRC, f'const govToken = "{a.gov_token}"')
             text = ns(text).replace(TEST_ADMIN, a.deployer)
             open(os.path.join(dst, f), "w").write(text)
 
@@ -95,7 +113,7 @@ def main():
     if bad:
         shutil.rmtree(a.out)
         sys.exit("refusing to build:\n  " + "\n  ".join(bad))
-    n = len(PKGS) + (len(TESTNET_PKGS) if testnet else 0)
+    n = len(pkgs)
     print(f"built {n} packages ({a.network}) for {a.deployer} from {head[:10]} in {a.out}")
     for root, _, files in sorted(os.walk(a.out)):
         for f in sorted(files):

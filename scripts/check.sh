@@ -29,6 +29,7 @@ TESTNET=(testnet/pool:gno.land/r/deloan/testnet/pool
          testnet/halt:gno.land/r/deloan/testnet/halt
          testnet/tgns:gno.land/r/deloan/testnet/tgns
          testnet/tusd:gno.land/r/deloan/testnet/tusd
+         testnet/tdln:gno.land/r/deloan/testnet/tdln
          testnet/season:gno.land/r/deloan/testnet/season)
 
 # Test-only stubs, staged but never deployed: a stand-in for GnoSwap's pool
@@ -73,5 +74,21 @@ for tn in "${TESTNET[@]}"; do
   mkdir -p "$dest" && cp "$SRC/$src"/*.gno "$SRC/$src"/gnomod.toml "$dest/"
   echo "== $src (testnet only)"
   (cd "$dest" && GNOROOT="$GNOROOT" "$GNO" lint . &&
+    GNOROOT="$GNOROOT" "$GNO" test ${VERBOSE:+-v} .)
+done
+
+# Governance comes last: in source it votes with the TDLN stand-in token, so
+# the testnet packages must be staged first.
+GOV=(r/founders r/gov)
+for pkg in "${GOV[@]}"; do
+  kind=${pkg%%/*}; name=${pkg#*/}
+  mkdir -p "$GNOROOT/examples/gno.land/$kind/deloan/$name"
+  cp "$SRC/$pkg"/*.gno "$SRC/$pkg"/gnomod.toml "$GNOROOT/examples/gno.land/$kind/deloan/$name/"
+done
+for pkg in "${GOV[@]}"; do
+  kind=${pkg%%/*}; name=${pkg#*/}
+  echo "== $pkg"
+  (cd "$GNOROOT/examples/gno.land/$kind/deloan/$name" &&
+    GNOROOT="$GNOROOT" "$GNO" lint . &&
     GNOROOT="$GNOROOT" "$GNO" test ${VERBOSE:+-v} .)
 done
