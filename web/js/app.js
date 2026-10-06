@@ -16,6 +16,7 @@ const state = {
   positions: {}, tokens: {}, native: 0n,
   liq: {}, panel: { tab: "supply", text: "" }, busy: false,
   season: null, holder: null, username: null,
+  usdGnot: null, usdAt: 0,
   gov: null, form: { pkind: "params" },
 };
 
@@ -153,8 +154,18 @@ async function refreshGov() {
   }
 }
 
+// GNOT's USD price for display, at most once a minute (mainnet and preview).
+async function refreshUsd() {
+  if (net.usd?.kind !== "coingecko" || Date.now() - state.usdAt < 60_000) return;
+  try {
+    const r = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${net.usd.id}&vs_currencies=usd`, { cache: "no-store" });
+    const p = (await r.json())?.[net.usd.id]?.usd;
+    if (typeof p === "number" && p > 0) { state.usdGnot = p; state.usdAt = Date.now(); }
+  } catch { /* keep the last price, or show GNOT */ }
+}
+
 async function refreshAll() {
-  await refreshMarkets();
+  await Promise.all([refreshMarkets(), refreshUsd()]);
   await refreshUser();
   if (route().name === "governance") await refreshGov();
   if (route().name === "liquidations") await refreshLiquidations();
@@ -772,10 +783,20 @@ function valuation() {
     }
   }
   const value = (v, t) => rate[t.key] == null ? null : wholes(v, t) * rate[t.key];
-  return { tokens, ref, rate, value };
+  // Dollars per GNOT: the test dollar's own market on testnets, else CoinGecko.
+  let usd = null;
+  if (net.usd?.kind === "token") {
+    const t = Object.values(tokens).find((x) => x.symbol === net.usd.symbol);
+    if (t && rate[t.key]) usd = 1 / rate[t.key];
+  } else if (net.usd?.kind === "coingecko") usd = state.usdGnot;
+  return { tokens, ref, rate, value, usd };
 }
 
 const gnot = (n) => n == null ? "n/a" : `${n.toLocaleString("en-US", { maximumFractionDigits: n >= 1000 ? 0 : 2 })} GNOT`;
+const dollars = (n) => n == null ? "n/a" : "$" + n.toLocaleString("en-US", n >= 1000 ? { maximumFractionDigits: 0 } : n >= 1 ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : { maximumSignificantDigits: 4 });
+// A GNOT amount shown in dollars when a USD price is known, else in GNOT.
+const money = (v, n) => n == null ? "n/a" : v.usd ? dollars(n * v.usd) : gnot(n);
+const usdNote = (v) => v.usd ? `Values in US dollars (${esc(net.usd.label)}${net.usd.kind === "coingecko" ? `: 1 GNOT = ${dollars(v.usd)}` : ""}).` : "Values in GNOT (no dollar price available right now).";
 const sum = (xs) => xs.some((x) => x == null) ? null : xs.reduce((a, b) => a + b, 0);
 const stat = (label, value, sub = "") => `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div><div class="stat-sub">${sub}</div></div>`;
 
@@ -784,13 +805,13 @@ function viewDashboard() {
   const v = valuation();
   const ms = state.markets;
   const proto = `<div class="stats">
-    ${stat("Total lent", gnot(sum(ms.map((m) => v.value(m.supplied, m.loan)))), "across all markets")}
-    ${stat("Total borrowed", gnot(sum(ms.map((m) => v.value(m.borrowed, m.loan)))), "across all markets")}
-    ${stat("Total collateral", gnot(sum(ms.map((m) => v.value(m.collateralTotal, m.collateral)))), "locked as security")}
+    ${stat("Total lent", money(v, sum(ms.map((m) => v.value(m.supplied, m.loan)))), "across all markets")}
+    ${stat("Total borrowed", money(v, sum(ms.map((m) => v.value(m.borrowed, m.loan)))), "across all markets")}
+    ${stat("Total collateral", money(v, sum(ms.map((m) => v.value(m.collateralTotal, m.collateral)))), "locked as security")}
     ${stat("Markets", ms.length, `${ms.filter((m) => !m.paused && !m.frozen).length} active`)}
   </div>`;
   const head = `<div class="page-head"><div><h1>Dashboard</h1>
-    <p>Your money in Deloan at a glance. Values are in GNOT at the protocol's own oracle prices.</p></div></div>`;
+    <p>Your money in Deloan at a glance. ${usdNote(v)}</p></div></div>`;
   if (!wallet.address) {
     return `${head}<h2 style="margin:0 0 12px">Protocol</h2>${proto}<div class="card empty">Connect your wallet to see your net worth, positions and badges.
       <div style="margin-top:12px"><button class="btn btn-primary" data-act="connect">Connect wallet</button></div></div>`;
@@ -812,10 +833,10 @@ function viewDashboard() {
   const lowest = hfs.length ? hfs.reduce((a, b) => (b < a ? b : a)) : null;
 
   const mine = `<div class="stats">
-    ${stat("Net worth", gnot(worth), "wallet + lent + collateral − debt")}
-    ${stat("Lent", gnot(lentV), "earning interest")}
-    ${stat("Collateral", gnot(collV), "securing your loans")}
-    ${stat("Borrowed", gnot(debtV), lowest === null ? "no open loans" : `lowest health ${ratio(lowest)}`)}
+    ${stat("Net worth", money(v, worth), "wallet + lent + collateral − debt")}
+    ${stat("Lent", money(v, lentV), "earning interest")}
+    ${stat("Collateral", money(v, collV), "securing your loans")}
+    ${stat("Borrowed", money(v, debtV), lowest === null ? "no open loans" : `lowest health ${ratio(lowest)}`)}
   </div>`;
 
   const active = rows.filter((r) => BigInt(r.p.supplied) > 0n || BigInt(r.p.collateral) > 0n || BigInt(r.p.debt) > 0n);
@@ -826,7 +847,7 @@ function viewDashboard() {
     </tbody></table></div>` : `<div class="empty">No positions yet. <a href="#/">Open a market</a> to lend or borrow.</div>`;
 
   const walletTable = `<div class="table-wrap"><table><tbody>
-    ${held.map(({ t, bal }) => `<tr><td><span class="asset">${tokIcon(t)}${esc(sym(t))}</span></td><td class="r">${units(bal, t.decimals, 2)}</td><td class="r muted">${gnot(v.value(bal, t))}</td></tr>`).join("")}
+    ${held.map(({ t, bal }) => `<tr><td><span class="asset">${tokIcon(t)}${esc(sym(t))}</span></td><td class="r">${units(bal, t.decimals, 2)}</td><td class="r muted">${money(v, v.value(bal, t))}</td></tr>`).join("")}
     </tbody></table></div>`;
 
   let badges = "";
@@ -853,11 +874,11 @@ const tickPct = (ticks) => (Math.pow(1.0001, Math.abs(ticks)) - 1) * 100;
 function viewOracle() {
   if (!state.markets) return loading();
   const v = valuation();
-  const assets = Object.values(v.tokens).filter((t) => t !== v.ref).map((t) => {
+  const assets = Object.values(v.tokens).filter((t) => v.usd || t !== v.ref).map((t) => {
     const r = v.rate[t.key];
     return `<tr><td><span class="asset">${tokIcon(t)}${esc(sym(t))}</span></td>
-      <td class="r num">${r == null ? "n/a" : `${r.toLocaleString("en-US", { maximumFractionDigits: 6 })} GNOT`}</td>
-      <td class="r num">${r ? `${(1 / r).toLocaleString("en-US", { maximumFractionDigits: 4 })} ${esc(sym(t))}` : "n/a"}</td></tr>`;
+      ${v.usd ? `<td class="r num"><b>${r == null ? "n/a" : dollars(r * v.usd)}</b></td>` : ""}
+      <td class="r num">${t === v.ref ? "1 GNOT" : r == null ? "n/a" : `${r.toLocaleString("en-US", { maximumFractionDigits: 6 })} GNOT`}</td></tr>`;
   }).join("");
 
   // One feed per pool: both directions of a pair read the same pool.
@@ -891,8 +912,8 @@ function viewOracle() {
   return `<div class="page-head"><div><h1>Oracle</h1>
     <p>The prices Deloan uses, read live from the contract. Every price comes from the on-chain trading pool, averaged over time so a sudden spike cannot liquidate anyone.</p></div></div>
     <div class="grid-2">
-      <div class="card"><div class="card-pad"><h2>Asset prices</h2><p class="muted" style="margin:6px 0 0">In GNOT, at the oracle's average price.</p></div>
-        ${assets ? `<div class="table-wrap"><table><thead><tr><th>Asset</th><th class="r">Price</th><th class="r">Per 1 GNOT</th></tr></thead><tbody>${assets}</tbody></table></div>` : `<div class="empty">No prices yet.</div>`}</div>
+      <div class="card"><div class="card-pad"><h2>Asset prices</h2><p class="muted" style="margin:6px 0 0">${v.usd ? `In US dollars and in GNOT. Dollar prices come from ${esc(net.usd.label)}${net.usd.kind === "coingecko" ? " and are for display; liquidations use each market's on-chain price" : ""}.` : "In GNOT, at the oracle's average price."}</p></div>
+        ${assets ? `<div class="table-wrap"><table><thead><tr><th>Asset</th>${v.usd ? `<th class="r">USD</th>` : ""}<th class="r">In GNOT</th></tr></thead><tbody>${assets}</tbody></table></div>` : `<div class="empty">No prices yet.</div>`}</div>
       <div class="card card-pad"><h2>How prices protect you</h2><div class="explain">
         <p><b>Time-averaged.</b> Liquidations use the ${win}-minute average, never the live price, so one large trade or a brief wick cannot trigger them.</p>
         <p><b>Spike brake.</b> If the live price runs away from the average, new borrowing and collateral withdrawals pause until it settles. Repaying and adding collateral always work.</p>

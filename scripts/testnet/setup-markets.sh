@@ -17,10 +17,10 @@
 # path sorts before wugnot's, so it is token0 and the tick is GNOT per TGNS:
 # -13905 is 1 GNOT = 4.0165 TGNS, mainnet's price on 2026-09-29.
 #
-# TUSD (a test dollar) also sorts before wugnot. There is no dollar price for
-# GNOT anywhere on chain, so its pool starts at tick 0: 1 GNOT = 1 TUSD, a
-# round made-up figure. Markets 3 and 4 preview dollar lending; no stablecoin
-# exists on gno.land mainnet yet.
+# TUSD (a test dollar) also sorts before wugnot, so the tick is GNOT per TUSD:
+# 26594 is 1 GNOT = 0.07 TUSD, GNOT's USD price on CoinGecko on 2026-10-06.
+# Markets 3 and 4 preview dollar lending; no stablecoin exists on gno.land
+# mainnet yet, and on testnet TUSD is the site's dollar.
 set -e
 : "${RPC:?}" "${CHAINID:?}" "${KEYHOME:?}" "${KEY:?}"
 GK=${DELOAN_GNOKEY:-gnokey}
@@ -52,7 +52,7 @@ call() {
 case "${1:-}" in
 pool)
   call $BASE/testnet/pool CreatePool "$POOLP" -13905
-  call $BASE/testnet/pool CreatePool "$POOLU" 0
+  call $BASE/testnet/pool CreatePool "$POOLU" 26594
   echo "pools created; markets can price them after $WINDOW s"
   ;;
 queue)

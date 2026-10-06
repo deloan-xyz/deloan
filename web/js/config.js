@@ -16,12 +16,20 @@ const testnetFaucets = {
   ].filter((t) => TESTNET_GOVERNANCE || t.symbol !== "TDLN"),
 };
 
+// Where dollar values come from. No stablecoin exists on gno.land mainnet
+// yet, so the site reads GNOT's USD price from CoinGecko (display only: the
+// contracts price each market from its own pool). On testnets the test
+// dollar TUSD is the dollar.
+const USD_GNOT = { kind: "coingecko", id: "gno-land", label: "GNOT/USD from CoinGecko" };
+const USD_TUSD = { kind: "token", symbol: "TUSD", label: "TUSD, the test dollar" };
+
 export const NETWORKS = {
   mainnet: {
     name: "gno.land",
     chainId: "gnoland-1",
     rpc: ["https://rpc.gno.land"],
     realm: `gno.land/r/${DEPLOYER}/deloan/markets`,
+    usd: USD_GNOT,
     explorer: "https://gno.land",
     gasPrice: 1n, // ugnot per 1000 gas (auth/gasprice on gnoland-1)
   },
@@ -35,6 +43,7 @@ export const NETWORKS = {
     testnet: true,
     adenaNetwork: true,
     faucets: { ...testnetFaucets, gnot: "https://faucet.onyx.testnets.gno.land" },
+    usd: USD_TUSD,
     season: `${testnetBase}/testnet/season`,
     ...testnetGov,
   },
@@ -49,6 +58,7 @@ export const NETWORKS = {
     testnet: true,
     adenaNetwork: true,
     faucets: testnetFaucets,
+    usd: USD_TUSD,
     season: `${testnetBase}/testnet/season`,
     ...testnetGov,
   },
@@ -57,6 +67,7 @@ export const NETWORKS = {
     chainId: "dev",
     rpc: ["/rpc"],
     realm: "gno.land/r/deloan/markets",
+    usd: USD_GNOT,
     explorer: "",
     gasPrice: 1n,
     adenaNetwork: true, // offer to add it to Adena as a custom network
