@@ -17,8 +17,9 @@ Rules (published with the season):
              not liquidated during the storm, still open at its end.
   liquidator At least one liquidation of someone else.
   bughunter  Awarded by hand after triage; this script never awards it.
-Optional --require-username counts only addresses with a registered gno.land
-username (r/sys/users), to blunt mass farming with throwaway wallets.
+Addresses count only with a registered gno.land username (r/sys/users) when
+the season realm says so (usernameRequired, on by default), to blunt mass
+farming with throwaway wallets; --require-username forces it on.
 """
 import argparse, base64, json, os, subprocess, sys, urllib.request
 from collections import defaultdict
@@ -158,7 +159,8 @@ def main():
     todo = []
     for addr in sorted(awards):
         held = set(filter(None, gno_string(qeval(a.rpc, f'{a.season}.BadgesOf("{addr}")')).split(",")))
-        if a.require_username and "nil" in qeval(a.rpc, f'gno.land/r/sys/users.ResolveAddress("{addr}")'):
+        if (a.require_username or season.get("usernameRequired")) and \
+                "nil" in qeval(a.rpc, f'gno.land/r/sys/users.ResolveAddress("{addr}")'):
             continue
         for badge, why in awards[addr].items():
             if badge not in held:

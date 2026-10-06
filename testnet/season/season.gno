@@ -56,11 +56,21 @@ type storm struct {
 	Title string
 }
 
+// MinStormNotice is how far ahead a storm must be announced, so players in
+// every time zone can get ready (testnet activity is light and scattered).
+const MinStormNotice int64 = 72 * 3600
+
 var (
 	holders   = avl.NewTree() // address -> *holder
 	storms    []storm
 	finalized bool
 	endedAt   int64
+
+	// Planned season window, for the page (Finalize is what ends it).
+	startsAt, endsAt int64
+	// Badges count only for addresses with a registered gno.land username
+	// (r/sys/users); the public badge script reads this flag.
+	usernameRequired = true
 )
 
 func mustOwner(cur realm) {
@@ -133,17 +143,40 @@ func Revoke(cur realm, addr address, badge, reason string) {
 	chain.Emit("BadgeRevoked", "address", addr.String(), "badge", badge, "reason", reason)
 }
 
-// ScheduleStorm announces a price storm (unix seconds).
+// ScheduleStorm announces a price storm (unix seconds), at least
+// MinStormNotice ahead.
 func ScheduleStorm(cur realm, start, durationSeconds int64, title string) int {
 	mustOwner(cur)
 	mustOpen()
 	if durationSeconds <= 0 || start <= 0 {
 		panic("season: bad storm window")
 	}
+	if start < time.Now().Unix()+MinStormNotice {
+		panic("season: storms must be announced at least 72 hours ahead")
+	}
 	id := len(storms) + 1
 	storms = append(storms, storm{ID: id, Start: start, End: start + durationSeconds, Title: title})
 	chain.Emit("StormScheduled", "id", strconv.Itoa(id), "start", strconv.FormatInt(start, 10), "title", title)
 	return id
+}
+
+// SetSchedule publishes the season's planned start and end (unix seconds).
+func SetSchedule(cur realm, start, end int64) {
+	mustOwner(cur)
+	mustOpen()
+	if start <= 0 || end <= start {
+		panic("season: bad schedule")
+	}
+	startsAt, endsAt = start, end
+	chain.Emit("ScheduleSet", "start", strconv.FormatInt(start, 10), "end", strconv.FormatInt(end, 10))
+}
+
+// SetUsernameRule turns the registered-username requirement on or off.
+func SetUsernameRule(cur realm, required bool) {
+	mustOwner(cur)
+	mustOpen()
+	usernameRequired = required
+	chain.Emit("UsernameRule", "required", strconv.FormatBool(required))
 }
 
 // Finalize ends the season for good: badges and allowances are frozen.
@@ -231,6 +264,9 @@ func SeasonJSON(top int) string {
 	var b strings.Builder
 	b.WriteString(`{"finalized":` + strconv.FormatBool(finalized) + `,"endedAt":` + strconv.FormatInt(endedAt, 10))
 	b.WriteString(`,"now":` + strconv.FormatInt(time.Now().Unix(), 10))
+	b.WriteString(`,"startsAt":` + strconv.FormatInt(startsAt, 10) + `,"endsAt":` + strconv.FormatInt(endsAt, 10))
+	b.WriteString(`,"usernameRequired":` + strconv.FormatBool(usernameRequired) +
+		`,"minStormNotice":` + strconv.FormatInt(MinStormNotice, 10))
 	b.WriteString(`,"badges":[`)
 	for i, k := range badgeOrder {
 		if i > 0 {
@@ -303,6 +339,14 @@ func Render(path string) string {
 	b.WriteString("Earn badges by using Deloan on testnet. Each badge counts toward free mints of the ")
 	b.WriteString("Founding Member NFT on mainnet: 1 badge = 1 mint, 2 = 2, 3 = 3, all four = 5. ")
 	b.WriteString("The NFT carries rights (a governance vote, early access, a place on the founders page), not income.\n\n")
+	if startsAt > 0 {
+		b.WriteString("Season: " + time.Unix(startsAt, 0).UTC().Format("2006-01-02") + " to " +
+			time.Unix(endsAt, 0).UTC().Format("2006-01-02") + " (UTC).\n\n")
+	}
+	if usernameRequired {
+		b.WriteString("Badges count only for addresses with a registered gno.land username ")
+		b.WriteString("(free, at [r/sys/namereg/v0](/r/sys/namereg/v0)). Storms are announced at least 72 hours ahead.\n\n")
+	}
 	b.WriteString("| Badge | How to earn it |\n|---|---|\n")
 	for _, k := range badgeOrder {
 		b.WriteString("| " + badgeInfo[k][0] + " | " + badgeInfo[k][1] + " |\n")

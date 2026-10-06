@@ -15,7 +15,7 @@ const state = {
   markets: null, admin: null, error: null,
   positions: {}, tokens: {}, native: 0n,
   liq: {}, panel: { tab: "supply", text: "" }, busy: false,
-  season: null, holder: null,
+  season: null, holder: null, username: null,
   gov: null, form: { pkind: "params" },
 };
 
@@ -70,9 +70,63 @@ async function refreshSeason() {
   try {
     state.season = await chain.jsonAt(net.season, "SeasonJSON(20)");
     state.holder = wallet.address && !wallet.wrongNetwork ? await chain.jsonAt(net.season, `HolderJSON("${wallet.address}")`) : null;
+    if (state.season.usernameRequired) await refreshUsername();
   } catch (e) {
     state.season = { error: e.message };
   }
+}
+
+// The connected address's gno.land username (r/sys/users) and the current
+// registration price (r/sys/namereg/v0). { available: false } where the
+// registry does not exist (the private preview chain).
+const USERS = "gno.land/r/sys/users", NAMEREG = "gno.land/r/sys/namereg/v0";
+async function refreshUsername() {
+  const a = wallet.address && !wallet.wrongNetwork ? wallet.address : null;
+  try {
+    const page = await chain.abci("vm/qrender", `${NAMEREG}:`);
+    const m = page.match(/\((\d+)ugnot\)/);
+    const u = { available: true, price: m ? BigInt(m[1]) : 0n, paused: /This realm is paused/.test(page), name: null };
+    if (a) {
+      const r = await chain.abci("vm/qeval", `${USERS}.ResolveAddress("${a}")`);
+      // A registered user prints as (&(struct{(addr .uverse.address),("name" string),(deleted bool)} ...)).
+      if (!r.startsWith("(nil")) u.name = (r.match(/\("([^"]*)" string\),\((false|true) bool\)/) || [])[1] || "registered";
+    }
+    state.username = u;
+  } catch {
+    state.username = { available: false };
+  }
+}
+
+// Mirrors namereg's ValidateNymFormat: nym- + 5 to 13 letters + 3 digits,
+// stem not starting with a reserved prefix. Reserved role names are only
+// checked on chain.
+const NYM_RE = /^nym-([a-z]{5,13})\d{3}$/;
+const NYM_RESERVED = ["gl", "g1", "gno"];
+function nymError(name) {
+  const m = NYM_RE.exec(name);
+  if (!m) return "Use nym- then 5 to 13 lowercase letters, then 3 digits, like nym-alice123.";
+  const bad = NYM_RESERVED.find((p) => m[1].startsWith(p));
+  return bad ? `Names may not start with "${bad}" after nym-.` : "";
+}
+
+function usernameCard() {
+  const s = state.season, u = state.username;
+  if (!s?.usernameRequired) return "";
+  const head = `<h2>Your gno.land username</h2><p class="muted" style="margin:6px 0 0">Badges count only for addresses with a registered gno.land username. It is free and takes one transaction.</p>`;
+  if (!wallet.address) return `<div class="card card-pad">${head}<div style="margin-top:12px"><button class="btn btn-sm btn-primary" data-act="connect">Connect to check yours</button></div></div>`;
+  if (!u) return `<div class="card card-pad">${head}${loading(1)}</div>`;
+  if (!u.available) return `<div class="card card-pad">${head}<p class="note">The username registry is not on this network.</p></div>`;
+  if (u.name) return `<div class="card card-pad">${head}<p style="margin:12px 0 0"><span class="badge good">Registered</span> <b class="mono">${esc(u.name)}</b>: your badges count.</p></div>`;
+  const name = (state.form.uname || "").trim();
+  const err = name ? nymError(name) : "";
+  const price = u.price > 0n ? `${units(u.price, 6)} GNOT` : "free";
+  return `<div class="card card-pad">${head}
+    <div class="power-actions" style="margin-top:12px">
+      <div class="field lock-field"><div class="field-row"><input id="uname" data-bind="uname" autocomplete="off" spellcheck="false" placeholder="nym-alice123" value="${esc(state.form.uname || "")}"></div></div>
+      <button class="btn btn-primary" data-act="register-name" ${!name || err || u.paused || state.busy ? "disabled" : ""}>Register (${price})</button>
+    </div>
+    <p class="${err ? "bad-text" : "note"}" style="margin-top:8px">${err ? esc(err) : u.paused ? "Registration is paused by gno.land governance right now." : "Format: nym-, 5 to 13 lowercase letters, 3 digits. It also lets you publish code under that name on gno.land."}</p>
+  </div>`;
 }
 
 async function refreshGov() {
@@ -888,12 +942,14 @@ function viewSeason() {
   return `<div class="page-head"><div><h1>Testnet season</h1>
     <p>Earn badges by using Deloan on testnet. Each badge counts toward free mints of the Founding Member NFT on mainnet.</p></div></div>
     ${s.finalized ? `<div class="banner" style="margin:0 0 16px;width:100%">The season has ended. Badges and free mints are final.</div>` : ""}
+    ${s.startsAt > 0 && !s.finalized ? `<p class="muted" style="margin:-8px 0 16px">Season runs ${when(s.startsAt).slice(0, 10)} to ${when(s.endsAt).slice(0, 10)} (UTC)${Number(s.endsAt) > Math.floor(Date.now() / 1000) ? `, ends ${countdown(s.endsAt)}` : ""}.</p>` : ""}
+    ${usernameCard() ? `<div style="margin-bottom:16px">${usernameCard()}</div>` : ""}
     <div class="card card-pad"><div class="section-title"><h2>Free mints</h2>${wallet.address ? `<span class="muted">You have ${n} badge${n === 1 ? "" : "s"}: <b>${s.mints[n]}</b> free mint${s.mints[n] === 1 ? "" : "s"}</span>` : `<button class="btn btn-sm btn-primary" data-act="connect">Connect to see yours</button>`}</div>
       <div class="mint-steps">${steps}</div>
       <p class="note">The Founding Member NFT carries rights, not income: a vote in Deloan governance (NFTs hold 30% of every decision at launch), early access to new markets, and a place on the founders page.</p></div>
     <div class="badge-grid">${badges}</div>
     <div class="grid-2" style="margin-top:16px">
-      <div class="card"><div class="card-pad"><h2>Storms</h2><p class="muted" style="margin:6px 0 0">Announced price crashes. Keep your loan healthy to earn Storm Survivor; liquidate the ones who don't.</p></div>
+      <div class="card"><div class="card-pad"><h2>Storms</h2><p class="muted" style="margin:6px 0 0">Price crashes announced at least ${Math.round(Number(s.minStormNotice || 259200) / 3600)} hours ahead. Keep your loan healthy to earn Storm Survivor; liquidate the ones who don't.</p></div>
         ${storms ? `<div class="table-wrap"><table><tbody>${storms}</tbody></table></div>` : `<div class="empty">No storm announced yet.</div>`}</div>
       <div class="card"><div class="card-pad"><h2>Leaderboard</h2><p class="muted" style="margin:6px 0 0">${s.holders} address${s.holders === 1 ? "" : "es"} with badges.</p></div>
         ${board ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Address</th><th>Badges</th><th class="r">Mints</th></tr></thead><tbody>${board}</tbody></table></div>` : `<div class="empty">No badges yet. Be first.</div>`}</div>
@@ -998,6 +1054,14 @@ document.addEventListener("click", async (e) => {
     if (act === "connect") { await wallet.connect(); return; }
     if (act === "switch") { await wallet.switchNetwork(); return; }
     if (act === "reload-liq") { await refreshLiquidations(); render(); return; }
+    if (act === "register-name") {
+      const name = (state.form.uname || "").trim();
+      if (nymError(name) || !state.username?.available) return;
+      const price = state.username.price;
+      await submit([{ pkg: NAMEREG, func: "Register", args: [name], send: price > 0n ? `${price}ugnot` : "", gas: 40e6 }],
+        () => { state.form.uname = ""; });
+      return;
+    }
     if (act === "faucet" && net.faucets) {
       const t = net.faucets.tokens[Number(el.dataset.i) || 0];
       await submit([{ pkg: t.pkg, func: t.func, args: [], gas: 20e6 }]);

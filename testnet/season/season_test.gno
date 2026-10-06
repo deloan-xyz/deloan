@@ -73,7 +73,17 @@ func TestSeason(cur realm, t *testing.T) {
 		t.Fatal("revoke did not remove the badge")
 	}
 
+	aborts(t, "72 hours ahead", func() { ScheduleStorm(cross(cur), 1, 3600, "too soon") })
+	testing.SetRealm(testing.NewUserRealm(owner))
 	ScheduleStorm(cross(cur), 2_000_000_000, 3600, "TGNS falls 40% over an hour")
+	testing.SetRealm(testing.NewUserRealm(owner))
+	SetSchedule(cross(cur), 1_900_000_000, 1_902_419_200)
+	testing.SetRealm(testing.NewUserRealm(eve))
+	aborts(t, "owner only", func() { SetUsernameRule(cross(cur), false) })
+	if js := SeasonJSON(1); !strings.Contains(js, `"usernameRequired":true`) || !strings.Contains(js, `"endsAt":1902419200`) {
+		t.Fatalf("season json: %s", js)
+	}
+	testing.SetRealm(testing.NewUserRealm(owner))
 	if !strings.Contains(Render(""), "TGNS falls 40%") {
 		t.Fatal("storm missing from page")
 	}
