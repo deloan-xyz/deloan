@@ -43,6 +43,7 @@ def main():
     ap.add_argument("--commit", required=True, help="the audited commit; HEAD must equal it")
     ap.add_argument("--network", choices=["mainnet", "onyx"], default="mainnet")
     ap.add_argument("--gov-token", help="mainnet: grc20reg key of the governance token; without it governance is left out")
+    ap.add_argument("--no-gov", action="store_true", help="onyx: leave governance (founders, gov, TDLN) out")
     a = ap.parse_args()
     if not ADDR_RE.match(a.deployer):
         sys.exit(f"not a g1 address: {a.deployer}")
@@ -75,7 +76,9 @@ def main():
         text = re.sub(r"^(\t(?:LaunchVotingPeriod|MinVotingPeriod)\s+int64\s+= ).*$", rf"\g<1>{TESTNET_VOTING}", text, flags=re.M)
         return text
 
-    if testnet:
+    if testnet and a.no_gov:
+        pkgs = PKGS + [p for p in TESTNET_PKGS if p != "testnet/tdln"]
+    elif testnet:
         pkgs = PKGS + TESTNET_PKGS + GOV_PKGS
     elif a.gov_token:
         if not re.match(r"^gno\.land/r/[a-z0-9_/]+\.[A-Za-z0-9]+$", a.gov_token):

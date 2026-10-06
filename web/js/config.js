@@ -4,12 +4,16 @@ const DEPLOYER = "g1vfkv284vqp2pcvu4yvsws4rp3px35p3rfn2g29";
 // Testnet builds deploy under a separate testnet-only key.
 const TESTNET_DEPLOYER = "g1uqwd88t53gl2trq4et9wh0z085y4308kjz04xx";
 const testnetBase = `gno.land/r/${TESTNET_DEPLOYER}/deloan`;
+// Governance (Founding NFTs + token votes) is built but launches later, once
+// the tokenomics are settled. Flip this when the gov realms are deployed.
+const TESTNET_GOVERNANCE = true;
+const testnetGov = TESTNET_GOVERNANCE ? { gov: `${testnetBase}/gov`, founders: `${testnetBase}/founders` } : {};
 const testnetFaucets = {
   tokens: [
     { pkg: `${testnetBase}/testnet/tgns`, func: "Faucet", symbol: "TGNS", amount: 10_000_000_000n, decimals: 6, every: "hour", note: "stands in for GNS" },
     { pkg: `${testnetBase}/testnet/tusd`, func: "Faucet", symbol: "TUSD", amount: 2_500_000_000n, decimals: 6, every: "hour", note: "is a test dollar" },
     { pkg: `${testnetBase}/testnet/tdln`, func: "Faucet", symbol: "TDLN", amount: 1_000_000_000n, decimals: 6, every: "hour", note: "is the test governance token" },
-  ],
+  ].filter((t) => TESTNET_GOVERNANCE || t.symbol !== "TDLN"),
 };
 
 export const NETWORKS = {
@@ -32,8 +36,7 @@ export const NETWORKS = {
     adenaNetwork: true,
     faucets: { ...testnetFaucets, gnot: "https://faucet.onyx.testnets.gno.land" },
     season: `${testnetBase}/testnet/season`,
-    gov: `${testnetBase}/gov`,
-    founders: `${testnetBase}/founders`,
+    ...testnetGov,
   },
   // The onyx build rehearsed on the private preview chain.
   "preview-onyx": {
@@ -47,8 +50,7 @@ export const NETWORKS = {
     adenaNetwork: true,
     faucets: testnetFaucets,
     season: `${testnetBase}/testnet/season`,
-    gov: `${testnetBase}/gov`,
-    founders: `${testnetBase}/founders`,
+    ...testnetGov,
   },
   preview: {
     name: "Preview (rehearsal chain)",
