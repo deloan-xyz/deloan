@@ -28,13 +28,10 @@
       <p class="eyebrow">Built for gno.land</p>
       <h1>Money markets<br>for <span>gno.land</span>.</h1>
       <p class="lede">Lend to earn. Borrow against what you hold. Isolated markets, prices averaged over time, and every rule on chain for anyone to read.</p>
-      <form class="inline-form" data-form="hero" novalidate>
-        <input class="hp" name="company" type="text" tabindex="-1" autocomplete="off" aria-hidden="true">
-        <label class="sr" for="hero-email">Email address</label>
-        <input id="hero-email" name="email" type="email" autocomplete="email" placeholder="you@example.com" required>
-        <button type="submit">Get early access</button>
-        <p class="form-note" aria-live="polite">Testnet first. One email when it opens, no spam.</p>
-      </form>
+      <div class="hero-cta">
+        <a class="btn" href="#join">Get early access</a>
+        <p class="hero-note">Testnet first. Free to join, unsubscribe any time.</p>
+      </div>
       </div>
       <img class="hero-mark" src="brand/deloan-mark.svg" alt="" width="420" height="335">
     </section>
@@ -88,6 +85,10 @@
         <button type="submit">Subscribe</button>
         <p class="form-note" aria-live="polite"></p>
       </form>
+      <div class="form-done" role="status" tabindex="-1" hidden>
+        <p class="done-title">You're on the list.</p>
+        <p>We'll email <b data-done-email></b> when the testnet opens. You can unsubscribe at any time.</p>
+      </div>
     </section>
   </main>
 

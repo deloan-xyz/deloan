@@ -15,6 +15,19 @@
     n.classList.toggle("bad", !!bad);
   }
 
+  // Swap the form for a confirmation the visitor cannot miss, even on a phone
+  // where the keyboard hides the small note under the button.
+  function done(form, email) {
+    var box = form.parentNode.querySelector(".form-done");
+    box.querySelector("[data-done-email]").textContent = email;
+    form.reset();
+    form.hidden = true;
+    box.hidden = false;
+    if (document.activeElement) document.activeElement.blur();
+    box.focus({ preventScroll: true });
+    box.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
+
   function collect(form) {
     var f = form.elements;
     var data = { email: (f.email.value || "").trim().toLowerCase(), source: form.dataset.form };
@@ -43,8 +56,7 @@
       data.consentAt = new Date().toISOString();
       var btn = form.querySelector("button[type=submit]");
       if (!cfg.subscribeEndpoint) {
-        note(form, "Thanks! (Preview: signups are not sent anywhere yet.)");
-        form.reset();
+        done(form, data.email + " (preview: nothing was sent)");
         return;
       }
       btn.disabled = true;
@@ -52,8 +64,7 @@
       fetch(cfg.subscribeEndpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) })
         .then(function (r) {
           if (!r.ok) throw new Error(r.status);
-          note(form, "You're on the list. We'll email you when the testnet opens.");
-          form.reset();
+          done(form, data.email);
         })
         .catch(function () { note(form, "Something went wrong. Please try again in a moment.", true); })
         .then(function () { btn.disabled = false; });
