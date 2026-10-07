@@ -12,6 +12,7 @@ DST=/opt/deloan-watch
 
 install -d -m 0755 "$DST" "$DST/sim"
 install -m 0755 "$SRC/ops/depthwatch.py" "$DST/"
+install -m 0644 "$SRC/ops/notify.py" "$DST/"
 for f in chain.py engine.py scenarios.py v3pool.py; do install -m 0644 "$SRC/sim/$f" "$DST/sim/"; done
 git -C "$SRC" rev-parse --short HEAD > "$DST/VERSION"
 

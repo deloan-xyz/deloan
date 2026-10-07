@@ -30,18 +30,19 @@ Environment (defaults in brackets):
   RPC [https://rpc.gno.land]  STATE_DIR [/var/lib/deloan-watch]
   CAP_M1_GNS [225000]  CAP_M2_GNOT [35000]  (planned or live borrow caps)
   LAUNCHED [0]  MIN_CARDINALITY [1860]  POOL_IMPL [gno.land/r/gnoswap/pool/v1]
-  TG_BOT_TOKEN, TG_CHAT_ID, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
-  SMTP_TO, SMTP_CC (from /etc/deloan/notify.env)
+  alert channels: see ops/notify.py (TG_BOT_TOKEN, TG_CHAT_ID, SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS,
+  SMTP_TO, SMTP_CC, SMTP_FROM, from /etc/deloan/notify.env)
   DRY_RUN=1 prints alerts instead of sending them.
 """
-import html, json, os, smtplib, sys, time, urllib.parse, urllib.request
-from email.message import EmailMessage
+import json, os, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "sim"))
 sys.path.insert(0, os.path.join(HERE, "sim"))  # installed layout
+sys.path.insert(0, HERE)                        # notify.py sits next to this file
 
 import chain                                  # noqa: E402
+import notify                                 # noqa: E402
 from scenarios import PARAMS, manipulation    # noqa: E402
 from v3pool import Pool                       # noqa: E402
 
@@ -137,43 +138,8 @@ def save_state(s):
 
 
 def send(title, lines):
-    text_plain = title + "\n\n" + "\n".join(lines)
-    if DRY:
-        print("--- ALERT ---\n" + text_plain)
-        return
-    tok, chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
-    host, user = os.environ.get("SMTP_HOST"), os.environ.get("SMTP_USER")
-    to = (os.environ.get("SMTP_TO") or "").strip()
-    if not (tok and chat) and not (host and user and to):
-        # No channel configured yet: the alert must still land somewhere.
-        print("ALERT (no channel configured; see /etc/deloan/notify.env)\n" + text_plain, file=sys.stderr)
-        return
-    if tok and chat:
-        body = "<b>" + html.escape(title) + "</b>\n\n" + "\n".join(html.escape(l) for l in lines)
-        data = urllib.parse.urlencode({"chat_id": chat, "text": body, "parse_mode": "HTML",
-                                       "disable_web_page_preview": "true"}).encode()
-        try:
-            urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage", data, timeout=15)
-        except Exception as e:  # never let one channel block the other
-            print(f"telegram send failed: {type(e).__name__}", file=sys.stderr)
-    if host and user and to:
-        m = EmailMessage()
-        m["Subject"] = title
-        m["From"] = f"Deloan watch <{user}>"
-        m["To"] = to
-        cc = (os.environ.get("SMTP_CC") or "").strip()
-        if cc:
-            m["Cc"] = cc
-        m.set_content(text_plain)
-        rcpt = [a.strip() for a in (to + ("," + cc if cc else "")).split(",") if a.strip()]
-        try:
-            smtp = smtplib.SMTP(host, int(os.environ.get("SMTP_PORT") or 587), timeout=25)
-            smtp.starttls()
-            smtp.login(user, os.environ.get("SMTP_PASS", ""))
-            smtp.send_message(m, to_addrs=rcpt)
-            smtp.quit()
-        except Exception as e:
-            print(f"email send failed: {type(e).__name__}", file=sys.stderr)
+    notify.send(title, lines, sender="Deloan watch")
+
 
 def summary(r):
     return (f"GNOT {r['price_gns_per_gnot']:.4f} GNS, height {r['height']}. Depth: "
