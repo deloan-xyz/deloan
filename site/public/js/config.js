@@ -1,6 +1,6 @@
 // Site settings. Both are empty until the hosting and email provider are chosen.
 window.DELOAN_SITE = {
-  // Where the signup form POSTs JSON: {email, x, address, interests[], source, consentAt}.
+  // Where the signup form POSTs JSON: {email, address, interests[], source, consentAt}.
   // Empty = preview mode: nothing is sent and the form says so.
   // On the real site (Cloudflare Pages) this is the Pages Function in
   // functions/api/subscribe.js; anywhere else the form stays in preview mode.

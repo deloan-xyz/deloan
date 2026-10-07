@@ -19,7 +19,6 @@
     var f = form.elements;
     var data = { email: (f.email.value || "").trim().toLowerCase(), source: form.dataset.form };
     if (f.company && f.company.value) data.company = f.company.value; // bots only
-    if (f.x) data.x = (f.x.value || "").trim().replace(/^@?/, "@").replace(/^@$/, "");
     if (f.address) data.address = (f.address.value || "").trim().toLowerCase();
     if (form.querySelectorAll) {
       data.interests = Array.prototype.map.call(form.querySelectorAll("input[name=interest]:checked"), function (i) { return i.value; });
@@ -30,7 +29,6 @@
   function validate(form, data) {
     if (!EMAIL.test(data.email)) return "Please enter a valid email address.";
     if (data.address && !ADDR.test(data.address)) return "That gno.land address does not look right (g1 followed by 38 characters).";
-    if (data.x && !/^@[A-Za-z0-9_]{1,15}$/.test(data.x)) return "X handles are up to 15 letters, numbers or underscores.";
     var consent = form.elements.consent;
     if (consent && !consent.checked) return "Please tick the box to agree to receive emails.";
     return "";
