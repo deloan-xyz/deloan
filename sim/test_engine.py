@@ -5,7 +5,7 @@ the same inputs on 2026-09-29. Run: python3 -m unittest sim/test_engine.py
 """
 import unittest
 
-from engine import IRM, Market, PRICE_SCALE, WAD, YEAR
+from engine import FeeRate, Market, PRICE_SCALE, WAD, YEAR
 
 PCT = WAD // 100
 
@@ -14,7 +14,7 @@ def fresh(now=1000):  # p/market fresh() creates the market at t=1000
     # Same as p/market market_test.gno params().
     cap = 1_000_000_000_000
     return Market(60 * PCT, 70 * PCT, 8 * PCT, 50 * PCT, 10 * PCT,
-                  IRM(2 * PCT, 5 * PCT, 75 * PCT, 80 * PCT), cap, cap, cap, now)
+                  FeeRate(2 * PCT, 5 * PCT, 75 * PCT, 80 * PCT), cap, cap, cap, now)
 
 
 def price(num, den):
@@ -25,7 +25,7 @@ P1 = price(1, 1)
 
 
 class Golden(unittest.TestCase):
-    def test_g1_interest_and_fee(self):
+    def test_g1_fees_and_reserve(self):
         m = fresh()
         m.supply(0, "alice", 1_000_000_000)
         m.supply_collateral("bob", 10_000_000_000)
@@ -52,7 +52,7 @@ class Golden(unittest.TestCase):
         self.assertEqual(m.liquidate(0, "bob", 1 << 62, price(1, 4)), (232, 1000, 368))
         self.assertEqual(m.sa, 999632)
 
-    def test_g4_full_liquidation_after_interest(self):
+    def test_g4_full_liquidation_after_fees(self):
         m = fresh()
         m.supply(0, "alice", 300_000_000_000)
         m.supply_collateral("bob", 100_000_000_000)

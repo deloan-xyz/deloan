@@ -21,7 +21,7 @@ The output tree is then deployed with deploy_tree.py.
 """
 import argparse, hashlib, os, re, shutil, subprocess, sys
 
-PKGS = ["p/wmath", "p/irm", "p/market", "p/tickprice", "r/markets"]
+PKGS = ["p/wmath", "p/feerate", "p/market", "p/tickprice", "r/markets"]
 TESTNET_PKGS = ["testnet/pool", "testnet/halt", "testnet/tgns", "testnet/tusd", "testnet/tdln", "testnet/season"]
 # Governance votes with a token: testnet builds use the TDLN stand-in; a
 # mainnet build includes governance only when given the real token's key.

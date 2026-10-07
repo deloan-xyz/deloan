@@ -3,7 +3,7 @@ package markets
 // Read-only JSON views for the web frontend and bots. Every amount is a
 // decimal string in base units (values can exceed what JavaScript numbers
 // hold exactly); WAD fields are 1e18 = 100%; prices are loan base units per
-// collateral base unit, times 1e36. Interest is included up to the current
+// collateral base unit, times 1e36. Fees are included up to the current
 // block. None of these write state.
 
 import (
@@ -13,7 +13,7 @@ import (
 
 	u256 "gno.land/p/onbloc/uint256/v0"
 
-	"gno.land/p/deloan/irm"
+	"gno.land/p/deloan/feerate"
 	"gno.land/p/deloan/market"
 	"gno.land/p/deloan/wmath"
 	"gno.land/r/nt/grc20reg/v0"
@@ -36,7 +36,7 @@ func marketJSON(e *entry) string {
 	m, p := e.M, e.M.Params
 	t := now()
 	supplied, borrowed := m.TotalsAt(t)
-	u := irm.Utilization(supplied, borrowed)
+	u := feerate.Utilization(supplied, borrowed)
 	q := e.Oracle.read()
 	var b jb
 	b.obj()
@@ -48,8 +48,8 @@ func marketJSON(e *entry) string {
 	b.str("available", zeroSub(supplied, borrowed).Dec())
 	b.str("collateralTotal", m.TotalCollateral.Dec())
 	b.str("utilization", u.Dec())
-	b.str("borrowApr", p.IRM.AnnualBorrowRate(u).Dec())
-	b.str("supplyApr", p.IRM.AnnualSupplyRate(supplied, borrowed, p.ReserveFactor).Dec())
+	b.str("borrowApr", p.Rate.AnnualBorrowRate(u).Dec())
+	b.str("supplyApr", p.Rate.AnnualSupplyRate(supplied, borrowed, p.ReserveFactor).Dec())
 	b.raw("params", paramsJSON(p))
 	b.raw("oracle", oracleJSON(e, q))
 	b.boolean("frozen", m.Frozen)
@@ -84,10 +84,10 @@ func paramsJSON(p market.Params) string {
 	b.str("supplyCap", fmtInt(p.SupplyCap))
 	b.str("borrowCap", fmtInt(p.BorrowCap))
 	b.str("collateralCap", fmtInt(p.CollateralCap))
-	b.str("irmBase", strconv.FormatUint(p.IRM.Base, 10))
-	b.str("irmSlope1", strconv.FormatUint(p.IRM.Slope1, 10))
-	b.str("irmSlope2", strconv.FormatUint(p.IRM.Slope2, 10))
-	b.str("irmKink", strconv.FormatUint(p.IRM.Kink, 10))
+	b.str("rateBase", strconv.FormatUint(p.Rate.Base, 10))
+	b.str("rateSlope1", strconv.FormatUint(p.Rate.Slope1, 10))
+	b.str("rateSlope2", strconv.FormatUint(p.Rate.Slope2, 10))
+	b.str("rateKink", strconv.FormatUint(p.Rate.Kink, 10))
 	return b.end()
 }
 

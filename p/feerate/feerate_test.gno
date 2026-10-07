@@ -1,4 +1,4 @@
-package irm
+package feerate
 
 import (
 	"testing"

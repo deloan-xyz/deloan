@@ -21,7 +21,7 @@ fi
 GNOROOT=${DELOAN_GNOROOT:?set DELOAN_GNOROOT to a gno checkout on the mainnet line}
 GNO=${DELOAN_GNO:-$(command -v gno)}
 SRC=$(cd "$(dirname "$0")/.." && pwd)
-PKGS=(p/wmath p/irm p/market p/tickprice r/markets)   # dependency order
+PKGS=(p/wmath p/feerate p/market p/tickprice r/markets)   # dependency order
 
 # Testnet-only stand-ins (deployed by testnet builds, never on mainnet),
 # linted and tested like the rest. src:dest-under-examples.

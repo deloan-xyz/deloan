@@ -47,9 +47,9 @@ Launch checklist items that come from the results:
   reconstructs exactly). It reproduces a real GnoSwap swap from the local
   rehearsal to the unit, including GnoSwap's 15 bps router fee on output.
 - **Engine**: `sim/engine.py` is an integer port of `p/market`. It matches
-  four golden cases produced by the Gno engine exactly (a year of interest
+  four golden cases produced by the Gno engine exactly (a year of fees
   and fees, close-factor liquidation, bad-debt write-off, full liquidation
-  after interest).
+  after fees).
 - **Crash**: an outside seller drives the pool price along a path (instant,
   10 min, 1 h, 6 h). Every 60 s a rational liquidator checks each position at
   the oracle price (the realm's exact TWAP rule) and liquidates only if
@@ -162,6 +162,6 @@ while GnoSwap has halted its pools or router.
   both conservative.
 - GNS emissions and any correlation between GNS and GNOT are not modelled;
   the pair's own price path is the stress.
-- 60 s steps against about 5 s blocks; interest is negligible over these horizons.
+- 60 s steps against about 5 s blocks; fees are negligible over these horizons.
 - The market 2 figures mirror market 1 on the same pool; the GNS side of the
   pool is thinner, which the simulation includes.

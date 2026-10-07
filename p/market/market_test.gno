@@ -5,7 +5,7 @@ import (
 
 	u256 "gno.land/p/onbloc/uint256/v0"
 
-	"gno.land/p/deloan/irm"
+	"gno.land/p/deloan/feerate"
 	"gno.land/p/deloan/wmath"
 	"gno.land/p/nt/testutils/v0"
 )
@@ -29,7 +29,7 @@ func params() Params {
 		SupplyCap:        1_000_000_000_000,
 		BorrowCap:        1_000_000_000_000,
 		CollateralCap:    1_000_000_000_000,
-		IRM:              irm.Kinked{Base: 2 * pct, Slope1: 5 * pct, Slope2: 75 * pct, Kink: 80 * pct},
+		Rate:              feerate.Kinked{Base: 2 * pct, Slope1: 5 * pct, Slope2: 75 * pct, Kink: 80 * pct},
 	}
 }
 
@@ -133,7 +133,7 @@ func TestCaps(t *testing.T) {
 	m.Borrow(0, bob, 100, p1)
 }
 
-func TestInterestAccruesToSuppliersAndTreasury(t *testing.T) {
+func TestFeesAccrueToSuppliersAndTreasury(t *testing.T) {
 	m := fresh()
 	m.Supply(0, alice, 1_000_000_000)
 	m.SupplyCollateral(bob, 10_000_000_000)
@@ -145,14 +145,14 @@ func TestInterestAccruesToSuppliersAndTreasury(t *testing.T) {
 	if debt < 522_900_000 || debt > 523_200_000 {
 		t.Fatalf("debt after a year: %d", debt)
 	}
-	interest := debt - 500_000_000
-	fee := i64(m.SupplyBalance(treasury))
+	fees := debt - 500_000_000
+	reserve := i64(m.SupplyBalance(treasury))
 	gain := i64(m.SupplyBalance(alice)) - 1_000_000_000
-	if fee < interest*9/100 || fee > interest*11/100 {
-		t.Errorf("treasury fee %d not ~10%% of %d", fee, interest)
+	if reserve < fees*9/100 || reserve > fees*11/100 {
+		t.Errorf("treasury reserve %d not ~10%% of %d", reserve, fees)
 	}
-	if gain+fee > interest {
-		t.Errorf("suppliers + treasury %d exceed interest %d", gain+fee, interest)
+	if gain+reserve > fees {
+		t.Errorf("suppliers + treasury %d exceed fees %d", gain+reserve, fees)
 	}
 }
 
@@ -273,17 +273,17 @@ func TestZeroPriceRejected(t *testing.T) {
 	mustPanic(t, ErrBadPrice, func() { m.Borrow(0, bob, 1, u256.Zero()) })
 }
 
-func TestViewsIncludeUnaccruedInterest(t *testing.T) {
+func TestViewsIncludeUnaccruedFees(t *testing.T) {
 	m := fresh()
 	m.Supply(1000, alice, 1_000_000)
 	m.SupplyCollateral(bob, 1000)
 	m.Borrow(1000, bob, 600, p1)
 	// 70% LLTV on 1000 of collateral: liquidatable once debt passes 700.
-	// A year at ~5% interest cannot get there, but ten years can, and the
+	// A year at a ~5% fee rate cannot get there, but ten years can, and the
 	// views must see it before any transaction accrues it.
 	later := int64(1000 + 10*wmath.SecondsPerYear)
 	if m.IsLiquidatable(bob, p1) {
-		t.Fatal("stale view should not see the interest yet")
+		t.Fatal("stale view should not see the fees yet")
 	}
 	if !m.IsLiquidatableAt(later, bob, p1) {
 		t.Fatalf("IsLiquidatableAt missed accrued debt %s", m.DebtAt(later, bob).Dec())
@@ -304,12 +304,12 @@ func TestPreviewsMatchAccrual(t *testing.T) {
 	later := int64(1000 + 90*86400)
 	s, b := m.TotalsAt(later)
 	bal := m.SupplyBalanceAt(later, alice)
-	fee := m.SupplyBalanceAt(later, treasury)
+	reserve := m.SupplyBalanceAt(later, treasury)
 	m.Accrue(later)
 	if !s.Eq(m.TotalSupplyAssets) || !b.Eq(m.TotalBorrowAssets) {
 		t.Fatalf("totals preview %s/%s != accrued %s/%s", s.Dec(), b.Dec(), m.TotalSupplyAssets.Dec(), m.TotalBorrowAssets.Dec())
 	}
-	if !bal.Eq(m.SupplyBalance(alice)) || !fee.Eq(m.SupplyBalance(treasury)) {
-		t.Fatalf("balance preview %s/%s != accrued %s/%s", bal.Dec(), fee.Dec(), m.SupplyBalance(alice).Dec(), m.SupplyBalance(treasury).Dec())
+	if !bal.Eq(m.SupplyBalance(alice)) || !reserve.Eq(m.SupplyBalance(treasury)) {
+		t.Fatalf("balance preview %s/%s != accrued %s/%s", bal.Dec(), reserve.Dec(), m.SupplyBalance(alice).Dec(), m.SupplyBalance(treasury).Dec())
 	}
 }

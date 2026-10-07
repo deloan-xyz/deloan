@@ -20,7 +20,7 @@ before the crash; suppliers lose that times utilization.
 """
 import argparse, itertools, math, sys, time
 
-from engine import IRM, Market, PRICE_SCALE, Refused, WAD
+from engine import FeeRate, Market, PRICE_SCALE, Refused, WAD
 from v3pool import Pool, ROUTER_FEE
 
 SNAP = "data/wugnot_gns_3000.json"
@@ -63,8 +63,8 @@ def sell_collateral(pool, amount, collateral_is_token0):
 def build_market(params, caps, supply, borrowers, collateral_is_token0, pool, now):
     """borrowers: list of (collateral, fraction of MaxLTV borrowed)."""
     max_ltv, lltv, bonus = params
-    irm = IRM(2 * PCT, 5 * PCT, 75 * PCT, 80 * PCT)
-    m = Market(max_ltv, lltv, bonus, 50 * PCT, 10 * PCT, irm, caps[0], caps[1], caps[2], now)
+    rate = FeeRate(2 * PCT, 5 * PCT, 75 * PCT, 80 * PCT)
+    m = Market(max_ltv, lltv, bonus, 50 * PCT, 10 * PCT, rate, caps[0], caps[1], caps[2], now)
     m.supply(now, "lp", supply)
     px = oracle_price(pool.tick, collateral_is_token0)
     for i, (c, frac) in enumerate(borrowers):

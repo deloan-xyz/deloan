@@ -42,7 +42,7 @@ against GNS. MaxLTV 50%, LLTV 65%, bonus 8%, close factor 50%, 600 s TWAP,
 ## Findings fixed from this run
 
 - wugnot registers 0 decimals (it is ugnot 1:1), so Render showed GNOT in ugnot. Now shown as GNOT with 6 decimals.
-- Per-account views computed debt as of the last transaction. They now preview interest up to the current block.
+- Per-account views computed debt as of the last transaction. They now preview fees up to the current block.
 - The admin page showed raw unix times and rounded delays under 1 h to "0 h". Now UTC dates and readable durations.
 
 ## Operational facts learned

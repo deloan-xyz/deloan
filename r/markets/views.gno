@@ -7,13 +7,13 @@ import (
 
 	u256 "gno.land/p/onbloc/uint256/v0"
 
-	"gno.land/p/deloan/irm"
+	"gno.land/p/deloan/feerate"
 	"gno.land/p/deloan/market"
 	"gno.land/p/deloan/wmath"
 	"gno.land/r/nt/grc20reg/v0"
 )
 
-// Per-account views include interest up to the current block. Market totals
+// Per-account views include fees up to the current block. Market totals
 // in Render are as of the last transaction that touched the market.
 
 // MarketCount returns the number of markets.
@@ -98,13 +98,13 @@ func renderHome() string {
 	marketsByID.Iterate("", "", func(k string, v any) bool {
 		e := v.(*entry)
 		m := e.M
-		u := irm.Utilization(m.TotalSupplyAssets, m.TotalBorrowAssets)
+		u := feerate.Utilization(m.TotalSupplyAssets, m.TotalBorrowAssets)
 		b.WriteString("| [" + pair(e) + "](:market/" + strconv.FormatUint(e.ID, 10) + ") | ")
 		b.WriteString(amount(m.TotalSupplyAssets, e.LoanToken) + " | ")
 		b.WriteString(amount(m.TotalBorrowAssets, e.LoanToken) + " | ")
 		b.WriteString(pctOf(u) + " | ")
-		b.WriteString(pctOf(m.Params.IRM.AnnualBorrowRate(u)) + " | ")
-		b.WriteString(pctOf(m.Params.IRM.AnnualSupplyRate(m.TotalSupplyAssets, m.TotalBorrowAssets, m.Params.ReserveFactor)) + " | ")
+		b.WriteString(pctOf(m.Params.Rate.AnnualBorrowRate(u)) + " | ")
+		b.WriteString(pctOf(m.Params.Rate.AnnualSupplyRate(m.TotalSupplyAssets, m.TotalBorrowAssets, m.Params.ReserveFactor)) + " | ")
 		b.WriteString(oracleStatus(e) + " | " + status(e) + " |\n")
 		return false
 	})
@@ -136,8 +136,8 @@ func renderMarket(id uint64) string {
 	row("Supply cap", amount(wmath.U(uint64(p.SupplyCap)), e.LoanToken))
 	row("Borrow cap", amount(wmath.U(uint64(p.BorrowCap)), e.LoanToken))
 	row("Collateral cap", amount(wmath.U(uint64(p.CollateralCap)), e.CollateralToken))
-	row("Rate curve", pctOf(wmath.U(p.IRM.Base))+" base, +"+pctOf(wmath.U(p.IRM.Slope1))+
-		" to a "+pctOf(wmath.U(p.IRM.Kink))+" kink, then +"+pctOf(wmath.U(p.IRM.Slope2)))
+	row("Rate curve", pctOf(wmath.U(p.Rate.Base))+" base, +"+pctOf(wmath.U(p.Rate.Slope1))+
+		" to a "+pctOf(wmath.U(p.Rate.Kink))+" kink, then +"+pctOf(wmath.U(p.Rate.Slope2)))
 	row("Oracle pool", "`"+e.Oracle.PoolPath+"`")
 	row("TWAP window", strconv.FormatUint(uint64(e.Oracle.Window), 10)+" s")
 	row("Max spot deviation", strconv.FormatInt(int64(e.Oracle.MaxDeviation), 10)+" ticks")

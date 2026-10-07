@@ -56,7 +56,7 @@ sed -i -E "s/privateLedger.Mint\(\"g1[a-z0-9]+\"/privateLedger.Mint(\"$RADMIN\"/
 
 # 3. Deloan, rehearsal-patched
 rm -rf "$R/deloan"
-for pkg in p/wmath p/irm p/market p/tickprice r/markets; do
+for pkg in p/wmath p/feerate p/market p/tickprice r/markets; do
   kind=${pkg%%/*}; name=${pkg#*/}; d="$R/deloan/$kind/deloan/$name"; mkdir -p "$d"
   cp "$SRC/$pkg"/*.gno "$SRC/$pkg/gnomod.toml" "$d/"; rm -f "$d"/*_test.gno
 done

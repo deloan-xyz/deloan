@@ -9,8 +9,8 @@
 // exhaustively.
 //
 // Accounting follows Morpho Blue: suppliers hold supply shares, borrowers
-// hold debt shares, and interest grows the asset totals behind the shares, so
-// accruing interest never touches individual positions. Risk controls follow
+// hold debt shares, and fees grow the asset totals behind the shares, so
+// accruing fees never touch individual positions. Risk controls follow
 // Aave: a borrow limit (MaxLTV) below the liquidation threshold (LLTV),
 // supply/borrow/collateral caps, and freeze/pause switches.
 //
@@ -21,7 +21,7 @@ package market
 import (
 	u256 "gno.land/p/onbloc/uint256/v0"
 
-	"gno.land/p/deloan/irm"
+	"gno.land/p/deloan/feerate"
 	"gno.land/p/deloan/wmath"
 	"gno.land/p/nt/avl/v0"
 )
@@ -35,7 +35,7 @@ var PriceScale = u256.MustFromDecimal("1000000000000000000000000000000000000")
 // full instead of up to CloseFactor (Aave V3 uses the same 0.95).
 const FullLiquidationHF uint64 = 950_000_000_000_000_000
 
-// MaxReserveFactor caps the protocol's share of interest at 50%.
+// MaxReserveFactor caps the protocol's share of fees at 50%.
 const MaxReserveFactor uint64 = wmath.WAD / 2
 
 // MaxLiquidationBonus caps the liquidation bonus at 50%. Besides being sane,
@@ -49,11 +49,11 @@ type Params struct {
 	LLTV             uint64 // liquidation threshold
 	LiquidationBonus uint64 // extra collateral a liquidator receives, e.g. 0.05e18
 	CloseFactor      uint64 // share of debt one liquidation may repay while HF >= FullLiquidationHF
-	ReserveFactor    uint64 // share of interest credited to the fee recipient
+	ReserveFactor    uint64 // share of fees credited to the fee recipient
 	SupplyCap        int64  // max total supplied loan assets
 	BorrowCap        int64  // max total borrowed loan assets
 	CollateralCap    int64  // max total collateral
-	IRM              irm.Kinked
+	Rate              feerate.Kinked
 }
 
 // Validate rejects parameter sets that are malformed or unsafe.
@@ -78,7 +78,7 @@ func (p Params) Validate() error {
 	if !seizedPerRepaid.LtUint64(wmath.WAD) {
 		return ErrParamBonus
 	}
-	return p.IRM.Validate()
+	return p.Rate.Validate()
 }
 
 // Position is one account's stake in a market.
@@ -109,11 +109,11 @@ type Market struct {
 	TotalCollateral   *u256.Uint
 	LastUpdate        int64 // unix seconds of the last accrual
 
-	// InterestRemainder carries the fraction of a base unit of interest that
+	// FeeRemainder carries the fraction of a base unit of fees that
 	// rounding would otherwise drop, scaled by WAD. Without it, accruing
-	// every few seconds on a small 6-decimal market books zero interest
+	// every few seconds on a small 6-decimal market books zero fees
 	// forever (review F1); with it, accrual frequency does not matter.
-	InterestRemainder *u256.Uint
+	FeeRemainder *u256.Uint
 
 	// Frozen stops new exposure (supply, borrow, collateral deposits except
 	// by existing borrowers) while every exit and liquidation keeps working. Paused additionally stops
@@ -142,7 +142,7 @@ func New(p Params, feeRecipient address, now int64) *Market {
 		TotalBorrowShares: u256.Zero(),
 		TotalCollateral:   u256.Zero(),
 		LastUpdate:        now,
-		InterestRemainder: u256.Zero(),
+		FeeRemainder: u256.Zero(),
 		positions:         avl.NewTree(),
 	}
 }
@@ -207,9 +207,9 @@ func (m *Market) prune(addr address, p *Position) {
 	}
 }
 
-// ---- interest ----
+// ---- fees ----
 
-// Accrue brings interest up to now. Every state-changing method calls it
+// Accrue brings fees up to now. Every state-changing method calls it
 // first; the realm must also call it before changing Params, so the old
 // rates apply to the time they were in force.
 func (m *Market) Accrue(now int64) {
@@ -221,34 +221,34 @@ func (m *Market) Accrue(now int64) {
 	if m.TotalBorrowAssets.IsZero() {
 		return
 	}
-	interest, rem := m.interestFor(dt)
-	m.InterestRemainder = rem
-	if interest.IsZero() {
+	fees, rem := m.feesFor(dt)
+	m.FeeRemainder = rem
+	if fees.IsZero() {
 		return
 	}
-	m.TotalBorrowAssets = wmath.Add(m.TotalBorrowAssets, interest)
-	m.TotalSupplyAssets = wmath.Add(m.TotalSupplyAssets, interest)
+	m.TotalBorrowAssets = wmath.Add(m.TotalBorrowAssets, fees)
+	m.TotalSupplyAssets = wmath.Add(m.TotalSupplyAssets, fees)
 
 	if m.Params.ReserveFactor == 0 {
 		return
 	}
-	// The fee is paid as newly minted supply shares, priced as if the fee
+	// The reserve is paid as newly minted supply shares, priced as if the reserve
 	// had not yet been added, so existing suppliers are diluted by exactly
-	// the fee and nothing more.
-	fee := wmath.WMulDown(interest, wmath.U(m.Params.ReserveFactor))
-	feeShares := wmath.ToSharesDown(fee, wmath.Sub(m.TotalSupplyAssets, fee), m.TotalSupplyShares)
-	if feeShares.IsZero() {
+	// the reserve and nothing more.
+	reserve := wmath.WMulDown(fees, wmath.U(m.Params.ReserveFactor))
+	reserveShares := wmath.ToSharesDown(reserve, wmath.Sub(m.TotalSupplyAssets, reserve), m.TotalSupplyShares)
+	if reserveShares.IsZero() {
 		return
 	}
 	p := m.pos(m.FeeRecipient, true)
-	p.SupplyShares = wmath.Add(p.SupplyShares, feeShares)
-	m.TotalSupplyShares = wmath.Add(m.TotalSupplyShares, feeShares)
+	p.SupplyShares = wmath.Add(p.SupplyShares, reserveShares)
+	m.TotalSupplyShares = wmath.Add(m.TotalSupplyShares, reserveShares)
 }
 
-// interestFor returns the whole units of interest owed for dt seconds at the
+// feesFor returns the whole units of fees owed for dt seconds at the
 // current rate, plus the new WAD-scaled remainder to carry forward.
-func (m *Market) interestFor(dt uint64) (*u256.Uint, *u256.Uint) {
-	rate := m.Params.IRM.BorrowRate(m.TotalSupplyAssets, m.TotalBorrowAssets)
+func (m *Market) feesFor(dt uint64) (*u256.Uint, *u256.Uint) {
+	rate := m.Params.Rate.BorrowRate(m.TotalSupplyAssets, m.TotalBorrowAssets)
 	scaled := wmath.Add(wmath.MulDivDown(m.TotalBorrowAssets, wmath.WTaylorCompounded(rate, dt), wmath.U(1)),
 		m.remainder())
 	return new(u256.Uint).Div(scaled, wmath.Wad()), new(u256.Uint).Mod(scaled, wmath.Wad())
@@ -256,10 +256,10 @@ func (m *Market) interestFor(dt uint64) (*u256.Uint, *u256.Uint) {
 
 // remainder tolerates markets created before the field existed.
 func (m *Market) remainder() *u256.Uint {
-	if m.InterestRemainder == nil {
+	if m.FeeRemainder == nil {
 		return u256.Zero()
 	}
-	return m.InterestRemainder
+	return m.FeeRemainder
 }
 
 // ---- supply side ----
@@ -531,20 +531,20 @@ func (m *Market) accruedBorrow(now int64) *u256.Uint {
 	if now <= m.LastUpdate || m.TotalBorrowAssets.IsZero() {
 		return m.TotalBorrowAssets
 	}
-	interest, _ := m.interestFor(uint64(now - m.LastUpdate))
-	return wmath.Add(m.TotalBorrowAssets, interest)
+	fees, _ := m.feesFor(uint64(now - m.LastUpdate))
+	return wmath.Add(m.TotalBorrowAssets, fees)
 }
 
 // TotalsAt returns total supplied and borrowed assets as Accrue(now) would
-// leave them, without writing. Interest adds to both.
+// leave them, without writing. Fees add to both.
 func (m *Market) TotalsAt(now int64) (supplied, borrowed *u256.Uint) {
 	b := m.accruedBorrow(now)
-	interest := wmath.Sub(b, m.TotalBorrowAssets)
-	return wmath.Add(m.TotalSupplyAssets, interest), b
+	fees := wmath.Sub(b, m.TotalBorrowAssets)
+	return wmath.Add(m.TotalSupplyAssets, fees), b
 }
 
 // SupplyBalanceAt returns what owner could withdraw at time now, ignoring
-// liquidity. It counts the fee shares accrual would mint, so it matches what
+// liquidity. It counts the reserve shares accrual would mint, so it matches what
 // Withdraw would pay after an Accrue(now).
 func (m *Market) SupplyBalanceAt(now int64, owner address) *u256.Uint {
 	own := u256.Zero()
@@ -553,12 +553,12 @@ func (m *Market) SupplyBalanceAt(now int64, owner address) *u256.Uint {
 	}
 	supplied, _ := m.TotalsAt(now)
 	shares := m.TotalSupplyShares
-	if interest := wmath.Sub(supplied, m.TotalSupplyAssets); !interest.IsZero() && m.Params.ReserveFactor > 0 {
-		fee := wmath.WMulDown(interest, wmath.U(m.Params.ReserveFactor))
-		feeShares := wmath.ToSharesDown(fee, wmath.Sub(supplied, fee), m.TotalSupplyShares)
-		shares = wmath.Add(shares, feeShares)
+	if fees := wmath.Sub(supplied, m.TotalSupplyAssets); !fees.IsZero() && m.Params.ReserveFactor > 0 {
+		reserve := wmath.WMulDown(fees, wmath.U(m.Params.ReserveFactor))
+		reserveShares := wmath.ToSharesDown(reserve, wmath.Sub(supplied, reserve), m.TotalSupplyShares)
+		shares = wmath.Add(shares, reserveShares)
 		if owner == m.FeeRecipient {
-			own = wmath.Add(own, feeShares)
+			own = wmath.Add(own, reserveShares)
 		}
 	}
 	if own.IsZero() {
@@ -567,7 +567,7 @@ func (m *Market) SupplyBalanceAt(now int64, owner address) *u256.Uint {
 	return wmath.ToAssetsDown(own, supplied, shares)
 }
 
-// DebtAt returns what borrower owes at time now, including interest not yet
+// DebtAt returns what borrower owes at time now, including fees not yet
 // accrued on chain.
 func (m *Market) DebtAt(now int64, borrower address) *u256.Uint {
 	p := m.pos(borrower, false)
@@ -577,7 +577,7 @@ func (m *Market) DebtAt(now int64, borrower address) *u256.Uint {
 	return wmath.ToAssetsUp(p.BorrowShares, m.accruedBorrow(now), m.TotalBorrowShares)
 }
 
-// HealthFactorAt is HealthFactor including interest up to now.
+// HealthFactorAt is HealthFactor including fees up to now.
 func (m *Market) HealthFactorAt(now int64, borrower address, price *u256.Uint) *u256.Uint {
 	p := m.pos(borrower, false)
 	if p == nil || p.BorrowShares.IsZero() {

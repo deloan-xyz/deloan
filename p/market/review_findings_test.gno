@@ -11,11 +11,11 @@ import (
 	"gno.land/p/deloan/wmath"
 )
 
-// F1: Accrue advances LastUpdate even when the interest rounds to zero, so
-// anyone calling the public Accrue every few seconds erases all interest on a
+// F1: Accrue advances LastUpdate even when the fees round to zero, so
+// anyone calling the public Accrue every few seconds erases all fees on a
 // small market. 100 GNOT (1e8 ugnot) borrowed at 50% utilization owes ~513
 // units per hour when accrued once, and exactly 0 when accrued every 5 s.
-func TestReviewF1_InterestErasedByFrequentAccrue(t *testing.T) {
+func TestReviewF1_FeesErasedByFrequentAccrue(t *testing.T) {
 	once, often := fresh(), fresh()
 	for _, m := range []*Market{once, often} {
 		m.Supply(1000, alice, 200_000_000)
@@ -28,7 +28,7 @@ func TestReviewF1_InterestErasedByFrequentAccrue(t *testing.T) {
 	once.Accrue(1000 + 3600)
 	owedOnce := wmath.Sub(once.TotalBorrowAssets, wmath.U(100_000_000))
 	owedOften := wmath.Sub(often.TotalBorrowAssets, wmath.U(100_000_000))
-	t.Logf("interest after 1h: accrued once = %s, accrued every 5s = %s", owedOnce.Dec(), owedOften.Dec())
+	t.Logf("fees after 1h: accrued once = %s, accrued every 5s = %s", owedOnce.Dec(), owedOften.Dec())
 	diff := owedOnce
 	if owedOften.Gt(owedOnce) {
 		diff = wmath.Sub(owedOften, owedOnce)
@@ -36,7 +36,7 @@ func TestReviewF1_InterestErasedByFrequentAccrue(t *testing.T) {
 		diff = wmath.Sub(owedOnce, owedOften)
 	}
 	if owedOnce.IsZero() || diff.GtUint64(1) {
-		t.Fatalf("interest depends on accrual frequency: once=%s every-5s=%s", owedOnce.Dec(), owedOften.Dec())
+		t.Fatalf("fees depend on accrual frequency: once=%s every-5s=%s", owedOnce.Dec(), owedOften.Dec())
 	}
 }
 

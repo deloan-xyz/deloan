@@ -10,8 +10,8 @@ About 1,500 lines of Gno (non-comment), plus about 1,100 lines of tests.
 
 | Package | Lines | Role |
 |---|---|---|
-| `p/wmath` | 77 | 256-bit fixed point, share conversions, interest compounding |
-| `p/irm` | 52 | kinked utilization rate curve |
+| `p/wmath` | 77 | 256-bit fixed point, share conversions, fee compounding |
+| `p/feerate` | 52 | kinked utilization rate curve |
 | `p/market` | ~490 | accounting engine of one market; pure, moves no tokens |
 | `p/tickprice` | 93 | Uniswap V3 TickMath, tick to price |
 | `r/markets` | ~800 | the realm: token movement, oracle, guardian + timelock, views |
@@ -27,7 +27,7 @@ Toolchain: the gnoland-1 tree (`chain/mainnet` branch, e75fef82c, 2026-09-19).
 ## How it works
 
 - **Engine** (`p/market`): Morpho Blue style. Suppliers hold supply shares and
-  borrowers hold debt shares; interest grows the asset totals behind the
+  borrowers hold debt shares; fees grow the asset totals behind the
   shares (three-term Taylor compounding), and the reserve fee is paid as newly
   minted supply shares. Virtual offsets (1e6 shares, 1 asset) blunt the
   first-depositor attack. On top of that, Aave style: a borrow limit (MaxLTV)
@@ -106,7 +106,7 @@ action.
 - **TWAP manipulation** on a chain without arbitrageurs costs only swap fees.
   The borrow caps are set at or below half the worst-case break-even, and
   `ops/depthwatch.py` alerts if pool depth falls below what the caps need.
-- **Views** (`PositionOf`, `HealthFactor`, `IsLiquidatable`) preview interest
+- **Views** (`PositionOf`, `HealthFactor`, `IsLiquidatable`) preview fees
   up to the current block. Market totals in `Render` are as of the last
   transaction.
 - **`Borrowers`** iterates all positions per page: fine at Phase 0 sizes, not

@@ -1,4 +1,4 @@
-// Package irm is Deloan's interest-rate model: a kinked utilization curve.
+// Package feerate is Deloan's borrow fee rate model: a kinked utilization curve.
 //
 //	u <= kink: rate = base + u * slope1
 //	u >  kink: rate = base + kink * slope1 + (u - kink) * slope2
@@ -6,7 +6,7 @@
 // Rates are annual and WAD-scaled (0.05e18 = 5% APR) at configuration time;
 // BorrowRate returns the per-second rate the market accrues with. The model is
 // a pure value: a market stores one and changing it means storing a new one.
-package irm
+package feerate
 
 import (
 	u256 "gno.land/p/onbloc/uint256/v0"

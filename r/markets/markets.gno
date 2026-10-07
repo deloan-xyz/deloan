@@ -187,7 +187,7 @@ func Liquidate(cur realm, marketID uint64, borrower address, amount int64) {
 		"seized", fmtInt(res.Seized), "bad_debt", fmtInt(res.BadDebt))
 }
 
-// Accrue brings a market's interest up to date. Anyone may call it; every
+// Accrue brings a market's fees up to date. Anyone may call it; every
 // other action accrues on its own, so this only matters for fresh views.
 func Accrue(cur realm, marketID uint64) {
 	mustGet(marketID).M.Accrue(now())

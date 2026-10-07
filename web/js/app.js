@@ -308,14 +308,14 @@ function viewMarket(id) {
       <dt>Liquidation bonus</dt><dd>${pct(m.params.liquidationBonus, 0)}</dd>
       <dt>Available to borrow</dt><dd>${amt(m.available, L, 2)}</dd>
       <dt>Collateral posted</dt><dd>${amt(m.collateralTotal, C, 2)}</dd>
-      <dt>Protocol share of interest</dt><dd>${pct(m.params.reserveFactor, 0)}</dd>
+      <dt>Protocol share of fees</dt><dd>${pct(m.params.reserveFactor, 0)}</dd>
     </dl>
     <div style="display:grid;gap:12px;margin-top:18px">
       ${meter(m.supplied, m.params.supplyCap, "Supply cap", L)}
       ${meter(m.borrowed, m.params.borrowCap, "Borrow cap", L)}
       ${meter(m.collateralTotal, m.params.collateralCap, "Collateral cap", C)}
     </div>
-    <p class="note">Rates move with utilization: ${pct(m.params.irmBase, 0)} base, rising to ${pct(BigInt(m.params.irmBase) + BigInt(m.params.irmKink) * BigInt(m.params.irmSlope1) / WAD, 1)} at ${pct(m.params.irmKink, 0)} utilization, then steeply to push borrowers to repay.</p>
+    <p class="note">Rates move with utilization: ${pct(m.params.rateBase, 0)} base, rising to ${pct(BigInt(m.params.rateBase) + BigInt(m.params.rateKink) * BigInt(m.params.rateSlope1) / WAD, 1)} at ${pct(m.params.rateKink, 0)} utilization, then steeply to push borrowers to repay.</p>
   </div>`;
 
   let posCard;
@@ -432,7 +432,7 @@ function buildPlan(m, pos, tab, amount) {
   // "Everything" requests: let the realm settle the exact figure.
   if (tab === "withdraw" && amount === BigInt(pos.supplied)) { ctx.amount = ALL; ctx.unwrap = amount; }
   if (tab === "repay" && amount >= BigInt(pos.debt)) {
-    // Interest accrues until the block lands; offer a hair more. Repay pulls only what is owed.
+    // Fees accrue until the block lands; offer a hair more. Repay pulls only what is owed.
     ctx.amount = amount + amount / 2000n + 10n;
   }
   return plan(cfg.func, ctx);
@@ -529,11 +529,11 @@ const PARAM_FIELDS = [
   ["liquidationBonus", "Liquidation penalty", "pct"], ["closeFactor", "Close factor", "pct"],
   ["reserveFactor", "Reserve factor", "pct"], ["supplyCap", "Supply cap", "loan"],
   ["borrowCap", "Borrow cap", "loan"], ["collateralCap", "Collateral cap", "collateral"],
-  ["irmBase", "Base rate", "pct"], ["irmSlope1", "Rate slope", "pct"],
-  ["irmSlope2", "Rate slope above kink", "pct"], ["irmKink", "Kink utilization", "pct"],
+  ["rateBase", "Base rate", "pct"], ["rateSlope1", "Rate slope", "pct"],
+  ["rateSlope2", "Rate slope above kink", "pct"], ["rateKink", "Kink utilization", "pct"],
 ];
 const LAUNCH_PARAMS = { maxLtv: "40", lltv: "55", liquidationBonus: "10", closeFactor: "50", reserveFactor: "10",
-  irmBase: "2", irmSlope1: "5", irmSlope2: "300", irmKink: "80" };
+  rateBase: "2", rateSlope1: "5", rateSlope2: "300", rateKink: "80" };
 
 const pctOf = (wad) => String(Number(BigInt(wad)) / 1e16).replace(/\.0+$/, "");
 const shortKey = (k) => esc(k.split("/").pop());
@@ -834,7 +834,7 @@ function viewDashboard() {
 
   const mine = `<div class="stats">
     ${stat("Net worth", money(v, worth), "wallet + lent + collateral − debt")}
-    ${stat("Lent", money(v, lentV), "earning interest")}
+    ${stat("Lent", money(v, lentV), "earning fees")}
     ${stat("Collateral", money(v, collV), "securing your loans")}
     ${stat("Borrowed", money(v, debtV), lowest === null ? "no open loans" : `lowest health ${ratio(lowest)}`)}
   </div>`;

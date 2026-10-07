@@ -6,7 +6,7 @@ import (
 
 	"chain"
 
-	"gno.land/p/deloan/irm"
+	"gno.land/p/deloan/feerate"
 	"gno.land/p/deloan/market"
 	"gno.land/p/nt/avl/v0"
 	"gno.land/r/nt/grc20reg/v0"
@@ -123,13 +123,13 @@ func assertGuardian(cur realm) {
 
 func buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 	supplyCap, borrowCap, collateralCap int64,
-	irmBase, irmSlope1, irmSlope2, irmKink uint64,
+	rateBase, rateSlope1, rateSlope2, rateKink uint64,
 ) market.Params {
 	p := market.Params{
 		MaxLTV: maxLTV, LLTV: lltv, LiquidationBonus: bonus,
 		CloseFactor: closeFactor, ReserveFactor: reserveFactor,
 		SupplyCap: supplyCap, BorrowCap: borrowCap, CollateralCap: collateralCap,
-		IRM: irm.Kinked{Base: irmBase, Slope1: irmSlope1, Slope2: irmSlope2, Kink: irmKink},
+		Rate: feerate.Kinked{Base: rateBase, Slope1: rateSlope1, Slope2: rateSlope2, Kink: rateKink},
 	}
 	if err := p.Validate(); err != nil {
 		panic(err)
@@ -180,7 +180,7 @@ func CheckOracle(poolPath, loanToken, collateralToken string, window uint32, max
 // market ("" if so, otherwise the reason). For governance front ends.
 func CheckParams(maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 	supplyCap, borrowCap, collateralCap int64,
-	irmBase, irmSlope1, irmSlope2, irmKink uint64,
+	rateBase, rateSlope1, rateSlope2, rateKink uint64,
 ) (reason string) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -192,7 +192,7 @@ func CheckParams(maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 		}
 	}()
 	buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor, supplyCap, borrowCap, collateralCap,
-		irmBase, irmSlope1, irmSlope2, irmKink)
+		rateBase, rateSlope1, rateSlope2, rateKink)
 	return ""
 }
 
@@ -224,7 +224,7 @@ func Unfreeze(cur realm, marketID uint64) {
 }
 
 // Pause additionally stops withdrawals and liquidations. Repaying and adding
-// collateral stay open. Interest keeps accruing.
+// collateral stay open. Fees keep accruing.
 func Pause(cur realm, marketID uint64) {
 	assertGuardian(cur)
 	mustGet(marketID).M.Paused = true
@@ -288,7 +288,7 @@ func QueueCreateMarket(cur realm,
 	loanToken, collateralToken, poolPath string, window uint32, maxDeviation int32,
 	maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 	supplyCap, borrowCap, collateralCap int64,
-	irmBase, irmSlope1, irmSlope2, irmKink uint64,
+	rateBase, rateSlope1, rateSlope2, rateKink uint64,
 	feeRecipient address,
 ) uint64 {
 	assertOwner(cur)
@@ -305,7 +305,7 @@ func QueueCreateMarket(cur realm,
 		Kind: kindCreateMarket, LoanToken: loanToken, CollateralToken: collateralToken,
 		PoolPath: poolPath, Window: window, MaxDeviation: maxDeviation, Addr: feeRecipient,
 		Params: buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor,
-			supplyCap, borrowCap, collateralCap, irmBase, irmSlope1, irmSlope2, irmKink),
+			supplyCap, borrowCap, collateralCap, rateBase, rateSlope1, rateSlope2, rateKink),
 		Summary: "borrow " + loanToken + " against " + collateralToken,
 	})
 }
@@ -314,14 +314,14 @@ func QueueCreateMarket(cur realm,
 func QueueSetParams(cur realm, marketID uint64,
 	maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 	supplyCap, borrowCap, collateralCap int64,
-	irmBase, irmSlope1, irmSlope2, irmKink uint64,
+	rateBase, rateSlope1, rateSlope2, rateKink uint64,
 ) uint64 {
 	assertOwner(cur)
 	mustNotDropTooFar(mustGet(marketID).M.Params.LLTV, lltv)
 	return enqueue(&action{
 		Kind: kindSetParams, MarketID: marketID,
 		Params: buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor,
-			supplyCap, borrowCap, collateralCap, irmBase, irmSlope1, irmSlope2, irmKink),
+			supplyCap, borrowCap, collateralCap, rateBase, rateSlope1, rateSlope2, rateKink),
 		Summary: "new risk parameters for market " + key(marketID),
 	})
 }
@@ -412,7 +412,7 @@ func Execute(cur realm, actionID uint64) uint64 {
 		m := mustGet(a.MarketID).M
 		// Re-checked against the LLTV in force now: two queued cuts must not stack.
 		mustNotDropTooFar(m.Params.LLTV, a.Params.LLTV)
-		m.Accrue(t) // interest up to now is charged at the old rates
+		m.Accrue(t) // fees up to now are charged at the old rates
 		m.Params = a.Params
 	case kindSetOracle:
 		e := mustGet(a.MarketID)

@@ -38,7 +38,7 @@ class Refused(Exception):
     pass
 
 
-class IRM:
+class FeeRate:
     def __init__(self, base, slope1, slope2, kink):
         self.base, self.s1, self.s2, self.kink = base, slope1, slope2, kink
 
@@ -55,13 +55,13 @@ class IRM:
 
 
 class Market:
-    def __init__(self, max_ltv, lltv, bonus, close, reserve, irm, supply_cap, borrow_cap, coll_cap, now=0):
+    def __init__(self, max_ltv, lltv, bonus, close, reserve, rate, supply_cap, borrow_cap, coll_cap, now=0):
         self.max_ltv, self.lltv, self.bonus, self.close, self.reserve = max_ltv, lltv, bonus, close, reserve
-        self.irm = irm
+        self.rate = rate
         self.supply_cap, self.borrow_cap, self.coll_cap = supply_cap, borrow_cap, coll_cap
         self.sa = self.ss = self.ba = self.bs = self.coll = 0
         self.last = now
-        self.rem = 0  # WAD-scaled interest fraction carried forward (market.gno InterestRemainder)
+        self.rem = 0  # WAD-scaled fee fraction carried forward (market.gno FeeRemainder)
         self.pos = {}  # addr -> [supply_shares, borrow_shares, collateral]
 
     def p(self, a):
@@ -77,16 +77,16 @@ class Market:
         dt, self.last = now - self.last, now
         if self.ba == 0:
             return
-        scaled = self.ba * taylor(self.irm.rate(self.sa, self.ba), dt) + self.rem
-        interest, self.rem = scaled // WAD, scaled % WAD
-        if interest == 0:
+        scaled = self.ba * taylor(self.rate.rate(self.sa, self.ba), dt) + self.rem
+        fees, self.rem = scaled // WAD, scaled % WAD
+        if fees == 0:
             return
-        self.ba += interest
-        self.sa += interest
+        self.ba += fees
+        self.sa += fees
         if self.reserve == 0:
             return
-        fee = mdd(interest, self.reserve, WAD)
-        fs = sh_down(fee, self.sa - fee, self.ss)
+        cut = mdd(fees, self.reserve, WAD)
+        fs = sh_down(cut, self.sa - cut, self.ss)
         if fs:
             self.p("treasury")[0] += fs
             self.ss += fs

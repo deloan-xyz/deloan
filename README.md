@@ -8,8 +8,8 @@ There is no USD price and no stablecoin on gnoland-1 yet.
 
 ## Layout
 
-    p/wmath    256-bit fixed-point maths, share conversions, interest compounding
-    p/irm      kinked utilization interest-rate model
+    p/wmath    256-bit fixed-point maths, share conversions, fee compounding
+    p/feerate  kinked utilization fee rate model
     p/market   accounting engine of one isolated market (pure, no tokens)
     p/tickprice  GnoSwap tick -> price (Uniswap V3 TickMath, matches GnoSwap bit for bit)
     r/markets    the realm: token movement, GnoSwap TWAP oracle, guardian + timelock, Render

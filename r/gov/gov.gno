@@ -222,12 +222,12 @@ type proposal struct {
 type params struct {
 	MaxLTV, LLTV, Bonus, CloseFactor, ReserveFactor uint64
 	SupplyCap, BorrowCap, CollateralCap             int64
-	IRMBase, IRMSlope1, IRMSlope2, IRMKink          uint64
+	RateBase, RateSlope1, RateSlope2, RateKink          uint64
 }
 
 func (p params) check() {
 	if r := markets.CheckParams(p.MaxLTV, p.LLTV, p.Bonus, p.CloseFactor, p.ReserveFactor,
-		p.SupplyCap, p.BorrowCap, p.CollateralCap, p.IRMBase, p.IRMSlope1, p.IRMSlope2, p.IRMKink); r != "" {
+		p.SupplyCap, p.BorrowCap, p.CollateralCap, p.RateBase, p.RateSlope1, p.RateSlope2, p.RateKink); r != "" {
 		panic(errors.New(r))
 	}
 }
@@ -302,14 +302,14 @@ func emitOpened(p *proposal) uint64 {
 }
 
 // ProposeParams changes a market's risk parameters: LTV, liquidation
-// threshold, liquidation penalty (bonus), caps and interest rate curve.
+// threshold, liquidation penalty (bonus), caps and fee rate curve.
 func ProposeParams(cur realm, title string, marketID uint64,
 	maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 	supplyCap, borrowCap, collateralCap int64,
-	irmBase, irmSlope1, irmSlope2, irmKink uint64,
+	rateBase, rateSlope1, rateSlope2, rateKink uint64,
 ) uint64 {
 	pr := params{maxLTV, lltv, bonus, closeFactor, reserveFactor, supplyCap, borrowCap, collateralCap,
-		irmBase, irmSlope1, irmSlope2, irmKink}
+		rateBase, rateSlope1, rateSlope2, rateKink}
 	pr.check()
 	if r := markets.CheckLLTVChange(marketID, lltv); r != "" {
 		panic(errors.New(r))
@@ -325,11 +325,11 @@ func ProposeListing(cur realm, title string,
 	loanToken, collateralToken, poolPath string, window uint32, maxDeviation int32,
 	maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 	supplyCap, borrowCap, collateralCap int64,
-	irmBase, irmSlope1, irmSlope2, irmKink uint64,
+	rateBase, rateSlope1, rateSlope2, rateKink uint64,
 	feeRecipient address,
 ) uint64 {
 	pr := params{maxLTV, lltv, bonus, closeFactor, reserveFactor, supplyCap, borrowCap, collateralCap,
-		irmBase, irmSlope1, irmSlope2, irmKink}
+		rateBase, rateSlope1, rateSlope2, rateKink}
 	pr.check()
 	grc20reg.MustGet(loanToken)
 	grc20reg.MustGet(collateralToken)
@@ -566,11 +566,11 @@ func Execute(cur realm, id uint64) string {
 	case "params":
 		p.Result = queued(markets.QueueSetParams(cross(cur), p.MarketID,
 			pr.MaxLTV, pr.LLTV, pr.Bonus, pr.CloseFactor, pr.ReserveFactor,
-			pr.SupplyCap, pr.BorrowCap, pr.CollateralCap, pr.IRMBase, pr.IRMSlope1, pr.IRMSlope2, pr.IRMKink))
+			pr.SupplyCap, pr.BorrowCap, pr.CollateralCap, pr.RateBase, pr.RateSlope1, pr.RateSlope2, pr.RateKink))
 	case "list":
 		p.Result = queued(markets.QueueCreateMarket(cross(cur), p.LoanToken, p.CollToken, p.PoolPath, p.Window, p.MaxDeviation,
 			pr.MaxLTV, pr.LLTV, pr.Bonus, pr.CloseFactor, pr.ReserveFactor,
-			pr.SupplyCap, pr.BorrowCap, pr.CollateralCap, pr.IRMBase, pr.IRMSlope1, pr.IRMSlope2, pr.IRMKink, p.Addr))
+			pr.SupplyCap, pr.BorrowCap, pr.CollateralCap, pr.RateBase, pr.RateSlope1, pr.RateSlope2, pr.RateKink, p.Addr))
 	case "oracle":
 		p.Result = queued(markets.QueueSetOracle(cross(cur), p.MarketID, p.PoolPath, p.Window, p.MaxDeviation))
 	case "fee":

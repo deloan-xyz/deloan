@@ -284,7 +284,7 @@ which does not happen; behaviour changes silently instead. Finding 1's pin cover
 |---|---|---|
 | R1 | Guardian cannot cancel guardian or owner changes; `RevokeGuardian` instant | Correct. The guardian can still cancel every other kind, including a risk-lowering `SetParams`; the owner's remedy (revoke first) works. Finding 3 is the remaining role gap. |
 | R2 | `Unpause` and `Unfreeze` owner-only | Correct and complete. |
-| E1 | `InterestRemainder` at WAD precision | Correct: interest is frequency-independent to one unit; the remainder survives rate changes and `Accrue` still stamps `LastUpdate` before the zero-borrow return. |
+| E1 | `FeeRemainder` at WAD precision | Correct: fees are frequency-independent to one unit; the remainder survives rate changes and `Accrue` still stamps `LastUpdate` before the zero-borrow return. |
 | E2 | Bonus capped at 50%, `1 + bonus` in 256 bits | Correct. `Validate` also enforces `LLTV x (1 + bonus) < 1`. |
 | E3 | Indivisible unit sold in a full liquidation | Correct for the case it names; finding 4 is the same defect in the close-factor band. |
 | E4 | Repaid never exceeds the offer | Correct in both branches (shares are recomputed from the offer and the seize scaled to it). |
@@ -314,7 +314,7 @@ which does not happen; behaviour changes silently instead. Finding 1's pin cover
 - **Engine rounding:** shares minted round down, burned round up, debt rounds up,
   seize rounds down, `zeroFloorSub` only ever leaves dust with the protocol; the
   invariant walk keeps cash >= available liquidity and dust bounded per step.
-- **Solvency:** `TotalBorrowAssets <= TotalSupplyAssets` on every path (interest adds
+- **Solvency:** `TotalBorrowAssets <= TotalSupplyAssets` on every path (fees add
   to both, bad debt subtracts from both with `bad <= TotalBorrowAssets`, Borrow checks
   the new total, Withdraw checks available first).
 - **Health boundaries:** `withinLimit` and `healthFactor` agree at HF 1 (not
@@ -339,7 +339,7 @@ which does not happen; behaviour changes silently instead. Finding 1's pin cover
   before a second queued transfer executes (48 h), which is a window, not a hole.
 - **Freeze and pause:** frozen stops Supply, Borrow and new collateral while exits,
   repay, borrower top-ups and liquidations run; paused stops withdrawals and
-  liquidations while repay and collateral top-ups run; interest keeps accruing in
+  liquidations while repay and collateral top-ups run; fees keep accruing in
   both; the guardian can only move toward safer.
 - **Oracle direction and rounding:** token1 collateral negates the mean tick; the
   1-tick overvaluation is documented; `Observe({W, 0})` returns cumulatives in

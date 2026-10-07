@@ -100,8 +100,8 @@ func argsJSON(p *proposal) string {
 	params := `{"maxLtv":"` + u(pr.MaxLTV) + `","lltv":"` + u(pr.LLTV) + `","liquidationBonus":"` + u(pr.Bonus) +
 		`","closeFactor":"` + u(pr.CloseFactor) + `","reserveFactor":"` + u(pr.ReserveFactor) +
 		`","supplyCap":"` + i(pr.SupplyCap) + `","borrowCap":"` + i(pr.BorrowCap) + `","collateralCap":"` + i(pr.CollateralCap) +
-		`","irmBase":"` + u(pr.IRMBase) + `","irmSlope1":"` + u(pr.IRMSlope1) + `","irmSlope2":"` + u(pr.IRMSlope2) +
-		`","irmKink":"` + u(pr.IRMKink) + `"}`
+		`","rateBase":"` + u(pr.RateBase) + `","rateSlope1":"` + u(pr.RateSlope1) + `","rateSlope2":"` + u(pr.RateSlope2) +
+		`","rateKink":"` + u(pr.RateKink) + `"}`
 	switch p.Kind {
 	case "params":
 		return `{"market":` + strconv.FormatUint(p.MarketID, 10) + `,"params":` + params + `}`
