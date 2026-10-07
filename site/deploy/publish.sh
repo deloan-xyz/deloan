@@ -7,6 +7,7 @@ NEW=/srv/deloan/www.new.$$
 install -d -m 755 /srv/deloan
 rm -rf "$NEW"
 cp -r "$REPO/site/public" "$NEW"
+rm -f "$NEW/_headers"  # Cloudflare Pages only; nginx sets these headers itself
 find "$NEW" -type d -exec chmod 755 {} + ; find "$NEW" -type f -exec chmod 644 {} +
 [ -d /srv/deloan/www ] && mv /srv/deloan/www /srv/deloan/www.old.$$
 mv "$NEW" /srv/deloan/www
