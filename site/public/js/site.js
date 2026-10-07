@@ -18,6 +18,7 @@
   function collect(form) {
     var f = form.elements;
     var data = { email: (f.email.value || "").trim().toLowerCase(), source: form.dataset.form };
+    if (f.company && f.company.value) data.company = f.company.value; // bots only
     if (f.x) data.x = (f.x.value || "").trim().replace(/^@?/, "@").replace(/^@$/, "");
     if (f.address) data.address = (f.address.value || "").trim().toLowerCase();
     if (form.querySelectorAll) {
