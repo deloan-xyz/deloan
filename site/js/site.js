@@ -1,0 +1,88 @@
+// de.loan landing page: signup forms and the cookie choice. No framework.
+(function () {
+  var cfg = window.DELOAN_SITE || {};
+  var EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  var ADDR = /^g1[02-9ac-hj-np-z]{38}$/;
+  var store = {
+    get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set: function (k, v) { try { localStorage.setItem(k, v); } catch (e) { /* private mode */ } },
+  };
+
+  // ---- signup ----
+  function note(form, text, bad) {
+    var n = form.querySelector(".form-note");
+    n.textContent = text;
+    n.classList.toggle("bad", !!bad);
+  }
+
+  function collect(form) {
+    var f = form.elements;
+    var data = { email: (f.email.value || "").trim().toLowerCase(), source: form.dataset.form };
+    if (f.x) data.x = (f.x.value || "").trim().replace(/^@?/, "@").replace(/^@$/, "");
+    if (f.address) data.address = (f.address.value || "").trim().toLowerCase();
+    if (form.querySelectorAll) {
+      data.interests = Array.prototype.map.call(form.querySelectorAll("input[name=interest]:checked"), function (i) { return i.value; });
+    }
+    return data;
+  }
+
+  function validate(form, data) {
+    if (!EMAIL.test(data.email)) return "Please enter a valid email address.";
+    if (data.address && !ADDR.test(data.address)) return "That gno.land address does not look right (g1 followed by 38 characters).";
+    if (data.x && !/^@[A-Za-z0-9_]{1,15}$/.test(data.x)) return "X handles are up to 15 letters, numbers or underscores.";
+    var consent = form.elements.consent;
+    if (consent && !consent.checked) return "Please tick the box to agree to receive emails.";
+    return "";
+  }
+
+  document.querySelectorAll("form[data-form]").forEach(function (form) {
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var data = collect(form);
+      var err = validate(form, data);
+      if (err) { note(form, err, true); return; }
+      data.consentAt = new Date().toISOString();
+      var btn = form.querySelector("button[type=submit]");
+      if (!cfg.subscribeEndpoint) {
+        note(form, "Thanks! (Preview: signups are not sent anywhere yet.)");
+        form.reset();
+        return;
+      }
+      btn.disabled = true;
+      note(form, "Sending...");
+      fetch(cfg.subscribeEndpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) })
+        .then(function (r) {
+          if (!r.ok) throw new Error(r.status);
+          note(form, "You're on the list. Check your inbox to confirm.");
+          form.reset();
+        })
+        .catch(function () { note(form, "Something went wrong. Please try again in a moment.", true); })
+        .then(function () { btn.disabled = false; });
+    });
+  });
+
+  // ---- cookie choice ----
+  var KEY = "deloan-consent";
+  var bar = document.querySelector(".cookies");
+  function loadAnalytics() {
+    if (!cfg.analyticsSrc || document.getElementById("analytics")) return;
+    var s = document.createElement("script");
+    s.id = "analytics"; s.defer = true; s.src = cfg.analyticsSrc;
+    s.setAttribute("data-domain", cfg.analyticsDomain || location.hostname);
+    document.head.appendChild(s);
+  }
+  function apply(choice) {
+    store.set(KEY, choice + "|" + new Date().toISOString().slice(0, 10));
+    bar.hidden = true;
+    if (choice === "accept") loadAnalytics();
+  }
+  var saved = (store.get(KEY) || "").split("|")[0];
+  if (saved === "accept") loadAnalytics();
+  if (!saved) setTimeout(function () { bar.hidden = false; }, 600);
+  bar.querySelectorAll("[data-cookie]").forEach(function (b) {
+    b.addEventListener("click", function () { apply(b.dataset.cookie); });
+  });
+  document.querySelectorAll("[data-cookie-settings]").forEach(function (b) {
+    b.addEventListener("click", function () { bar.hidden = false; });
+  });
+})();
