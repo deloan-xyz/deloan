@@ -1,0 +1,38 @@
+[Unit]
+Description=deloan.xyz signup endpoint (127.0.0.1:8787, behind nginx)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 /srv/deloan/signup/signup.py
+Environment=DELOAN_SIGNUP_DB=/var/lib/deloan-signup/signups.db
+Environment=DELOAN_SIGNUP_PORT=8787
+DynamicUser=yes
+StateDirectory=deloan-signup
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+IPAddressAllow=localhost
+IPAddressDeny=any
+CapabilityBoundingSet=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target
