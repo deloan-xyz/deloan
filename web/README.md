@@ -11,14 +11,12 @@ shortfall, call the market, unwrap GNOT on the way out).
     js/chain.js    read-only RPC with failover
     js/wallet.js   Adena: connect, network switch, DoContract
     js/plan.js     action -> calls (unit-tested: node --test web/test/)
-    js/app.js      pages: Markets, Market, Liquidations, Governance
+    js/app.js      pages: Dashboard, Markets, Market, Oracle, Liquidations, Governance, Season
     dev/           PREVIEW-ONLY wallet shim for headless tests; never deploy
 
-Preview: served privately, backed by the private
-rehearsal chain (deloan-preview-chain.service, seeded by
-scripts/rehearsal/seed.sh). The network is DEFAULT_NETWORK in js/config.js
-("preview" in this tree; the production build sets "mainnet"), overridable with
-?net=mainnet|preview. Temporary public preview: a Cloudflare quick tunnel
-(deloan-tunnel.service, random example URL, stops after 5 days) to
-a localhost-only nginx site that serves no test shim and rewrites the node's
-moniker so nothing identifies the host.
+Networks: mainnet, onyx (testnet), and two local rehearsal networks
+(`preview`, `preview-onyx`) for a private chain seeded by
+scripts/rehearsal/seed.sh and scripts/testnet/setup-markets.sh. The default
+is DEFAULT_NETWORK in js/config.js ("preview" in this tree; a production
+build sets "mainnet"); ?net=<name> overrides it for testing. Never serve dev/
+publicly.
