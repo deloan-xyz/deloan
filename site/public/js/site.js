@@ -52,7 +52,7 @@
       fetch(cfg.subscribeEndpoint, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) })
         .then(function (r) {
           if (!r.ok) throw new Error(r.status);
-          note(form, "You're on the list. Check your inbox to confirm.");
+          note(form, "You're on the list. We'll email you when the testnet opens.");
           form.reset();
         })
         .catch(function () { note(form, "Something went wrong. Please try again in a moment.", true); })
