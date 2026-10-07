@@ -256,7 +256,7 @@ function viewMarkets() {
     </a>`;
   }).join("");
   return `<div class="page-head"><div><h1>Markets</h1>
-    <p>Lend to earn interest, or borrow against collateral. Each market is isolated: a problem in one cannot spread to another.</p></div></div>
+    <p>Lend. Borrow. Put your assets to work. Each market is isolated: a problem in one cannot spread to another.</p></div></div>
     ${faucetCard()}
     <div class="markets">${cards}</div>`;
 }
