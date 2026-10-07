@@ -18,7 +18,8 @@ git -C "$SRC" rev-parse --short HEAD > "$DST/VERSION"
 cat > /etc/systemd/system/deloan-watch.service <<UNIT
 [Unit]
 Description=Deloan: watch the gnoland-1 wugnot/GNS pool, alert on Telegram + email
-After=network-online.target gnoland-mainnet.service
+After=network-online.target
+Wants=network-online.target
 
 [Service]
 Type=oneshot

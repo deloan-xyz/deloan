@@ -142,6 +142,12 @@ def send(title, lines):
         print("--- ALERT ---\n" + text_plain)
         return
     tok, chat = os.environ.get("TG_BOT_TOKEN"), os.environ.get("TG_CHAT_ID")
+    host, user = os.environ.get("SMTP_HOST"), os.environ.get("SMTP_USER")
+    to = (os.environ.get("SMTP_TO") or "").strip()
+    if not (tok and chat) and not (host and user and to):
+        # No channel configured yet: the alert must still land somewhere.
+        print("ALERT (no channel configured; see /etc/deloan/notify.env)\n" + text_plain, file=sys.stderr)
+        return
     if tok and chat:
         body = "<b>" + html.escape(title) + "</b>\n\n" + "\n".join(html.escape(l) for l in lines)
         data = urllib.parse.urlencode({"chat_id": chat, "text": body, "parse_mode": "HTML",
@@ -150,8 +156,6 @@ def send(title, lines):
             urllib.request.urlopen(f"https://api.telegram.org/bot{tok}/sendMessage", data, timeout=15)
         except Exception as e:  # never let one channel block the other
             print(f"telegram send failed: {type(e).__name__}", file=sys.stderr)
-    host, user = os.environ.get("SMTP_HOST"), os.environ.get("SMTP_USER")
-    to = (os.environ.get("SMTP_TO") or "").strip()
     if host and user and to:
         m = EmailMessage()
         m["Subject"] = title
