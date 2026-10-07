@@ -8,8 +8,8 @@
 // owner finalizes it: nothing changes afterwards, and MintAllowance becomes
 // the allowlist for the mainnet mint.
 //
-// The NFT carries rights only (a governance vote, early access, a place on
-// the founders page). It is not a share of any revenue. TESTNET ONLY.
+// The NFT carries rights only (a governance vote and early access to new
+// markets). It is not a share of any revenue. TESTNET ONLY.
 package season
 
 import (
@@ -338,7 +338,7 @@ func Render(path string) string {
 	}
 	b.WriteString("Earn badges by using Deloan on testnet. Each badge counts toward free mints of the ")
 	b.WriteString("Founding Member NFT on mainnet: 1 badge = 1 mint, 2 = 2, 3 = 3, all four = 5. ")
-	b.WriteString("The NFT carries rights (a governance vote, early access, a place on the founders page), not income.\n\n")
+	b.WriteString("The NFT carries rights (a governance vote and early access to new markets), not income.\n\n")
 	if startsAt > 0 {
 		b.WriteString("Season: " + time.Unix(startsAt, 0).UTC().Format("2006-01-02") + " to " +
 			time.Unix(endsAt, 0).UTC().Format("2006-01-02") + " (UTC).\n\n")

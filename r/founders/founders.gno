@@ -1,7 +1,7 @@
 // Package founders is the Deloan Founding Member NFT.
 //
 // Each NFT is one vote on the NFT side of Deloan governance (r/gov) and
-// carries early access and a place on the founders page. It is not a share
+// carries early access to new markets. It is not a share
 // of any revenue and pays nothing.
 //
 // NFTs are claimed free from an allowlist. On mainnet the owner loads the
@@ -219,7 +219,7 @@ func Render(path string) string {
 	var b strings.Builder
 	b.WriteString("# Deloan Founding Member\n\n")
 	b.WriteString("One NFT is one vote on the NFT side of Deloan governance (30% of every decision at launch), ")
-	b.WriteString("plus early access and a place on the founders page. It pays no income.\n\n")
+	b.WriteString("and early access to new markets. It pays no income.\n\n")
 	b.WriteString("- Minted: " + strconv.Itoa(TotalSupply()) + " of " + strconv.Itoa(granted) + " granted\n")
 	if sealed {
 		b.WriteString("- The allowlist is sealed: supply can never exceed what was granted.\n")
