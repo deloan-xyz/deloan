@@ -967,7 +967,7 @@ function viewSeason() {
     ${usernameCard() ? `<div style="margin-bottom:16px">${usernameCard()}</div>` : ""}
     <div class="card card-pad"><div class="section-title"><h2>Free mints</h2>${wallet.address ? `<span class="muted">You have ${n} badge${n === 1 ? "" : "s"}: <b>${s.mints[n]}</b> free mint${s.mints[n] === 1 ? "" : "s"}</span>` : `<button class="btn btn-sm btn-primary" data-act="connect">Connect to see yours</button>`}</div>
       <div class="mint-steps">${steps}</div>
-      <p class="note">The Founding Member NFT carries rights, not income: a vote in Deloan governance (NFTs hold 30% of every decision at launch), early access to new markets, and a place on the founders page.</p></div>
+      <p class="note">The Founding Member NFT carries rights, not income: a vote in Deloan governance (NFTs hold 30% of every decision at launch), and early access to new markets.</p></div>
     <div class="badge-grid">${badges}</div>
     <div class="grid-2" style="margin-top:16px">
       <div class="card"><div class="card-pad"><h2>Storms</h2><p class="muted" style="margin:6px 0 0">Price crashes announced at least ${Math.round(Number(s.minStormNotice || 259200) / 3600)} hours ahead. Keep your loan healthy to earn Storm Survivor; liquidate the ones who don't.</p></div>
