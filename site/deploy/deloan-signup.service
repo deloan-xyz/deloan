@@ -6,6 +6,10 @@ After=network.target
 ExecStart=/usr/bin/python3 /srv/deloan/signup/signup.py
 Environment=DELOAN_SIGNUP_DB=/var/lib/deloan-signup/signups.db
 Environment=DELOAN_SIGNUP_PORT=8787
+# Every signup also lands in the team's own mailbox, handed to the local
+# Postfix on 127.0.0.1:25 (IPAddressAllow=localhost below is what permits it).
+# Unset this and the notes stop; nothing else about the service changes.
+Environment=DELOAN_SIGNUP_NOTIFY_TO=support@deloan.xyz
 DynamicUser=yes
 StateDirectory=deloan-signup
 StateDirectoryMode=0700
