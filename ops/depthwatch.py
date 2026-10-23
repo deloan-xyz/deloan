@@ -170,7 +170,9 @@ def main():
                   "Why it matters: pool depth and GnoSwap halts are unwatched until this recovers.",
                   "Next: systemctl status gnoland-mainnet; journalctl -u deloan-watch -n 20"])
         save_state(st)
-        return 1
+        # One slow answer from the public node is routine; the run only counts
+        # as failed (and trips the health check) once the outage is real.
+        return 1 if st["rpc_failures"] >= 3 else 0
     if st.get("rpc_failures", 0) >= 3:
         send("Deloan watch: reading gnoland-1 again", [summary(r)])
     st["rpc_failures"] = 0
