@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"gno.land/p/nt/avl/v0"
+	u256 "gno.land/p/onbloc/uint256/v0"
 )
 
 // owner is rewritten to the deployer by the testnet build.
@@ -32,8 +33,10 @@ type point struct {
 }
 
 type state struct {
-	points []point
-	card   uint16
+	points    []point
+	card      uint16
+	locked    bool
+	liquidity string // in-range liquidity reported to the markets
 }
 
 var pools = avl.NewTree()
@@ -50,7 +53,8 @@ func CreatePool(cur realm, poolPath string, tick int32) {
 	if pools.Has(poolPath) {
 		panic("testnet pool: exists")
 	}
-	pools.Set(poolPath, &state{points: []point{{time.Now().Unix(), tick}}, card: 65535})
+	pools.Set(poolPath, &state{points: []point{{time.Now().Unix(), tick}}, card: 65535,
+		liquidity: "1000000000000000000000"})
 }
 
 // SetTick moves the price from now on. Owner only.
@@ -73,6 +77,19 @@ func SetTick(cur realm, poolPath string, tick int32) {
 func SetCardinality(cur realm, poolPath string, card uint16) {
 	mustOwner(cur)
 	mustGet(poolPath).card = card
+}
+
+// SetLocked lets testers exercise the markets' locked-pool check. Owner only.
+func SetLocked(cur realm, poolPath string, locked bool) {
+	mustOwner(cur)
+	mustGet(poolPath).locked = locked
+}
+
+// SetLiquidity lets testers exercise the markets' liquidity floor. Owner only.
+// The stand-in reports it as if it had held for the whole window.
+func SetLiquidity(cur realm, poolPath string, liquidity string) {
+	mustOwner(cur)
+	mustGet(poolPath).liquidity = liquidity
 }
 
 func get(poolPath string) *state {
@@ -112,6 +129,30 @@ func GetSlot0Tick(poolPath string) (int32, error) {
 	return s.points[len(s.points)-1].tick, nil
 }
 
+func GetSlot0Unlocked(poolPath string) (bool, error) {
+	s := get(poolPath)
+	if s == nil {
+		return false, errors.New("pool not found")
+	}
+	return !s.locked, nil
+}
+
+// secondsPerLiquidity is the X128 accumulator `ago` seconds back for a
+// constant liquidity: base - ago * 2^128 / L. Zero liquidity adds nothing.
+func secondsPerLiquidity(liquidity string, ago uint32) string {
+	l, err := u256.FromDecimal(liquidity)
+	if err != nil {
+		return "unreadable"
+	}
+	base := new(u256.Uint).Lsh(u256.NewUint(1), 200)
+	if l.IsZero() {
+		return base.Dec()
+	}
+	per := new(u256.Uint).Div(new(u256.Uint).Lsh(u256.NewUint(1), 128), l)
+	back := new(u256.Uint).Mul(per, u256.NewUint(uint64(ago)))
+	return new(u256.Uint).Sub(base, back).Dec()
+}
+
 // Observe returns tick cumulatives at now - secondsAgo for each entry, like
 // GnoSwap's Observe. It errors (as the real pool does with "OLD") when asked
 // for a time before the recorded history.
@@ -129,7 +170,7 @@ func Observe(poolPath string, secondsAgos []uint32) ([]int64, []string, error) {
 			return nil, nil, errors.New("OLD")
 		}
 		cums[i] = cumulative(s.points, at)
-		spl[i] = "0"
+		spl[i] = secondsPerLiquidity(s.liquidity, ago)
 	}
 	return cums, spl, nil
 }

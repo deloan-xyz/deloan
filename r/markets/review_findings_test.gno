@@ -26,7 +26,7 @@ var (
 func rvMarket(cur realm, t *testing.T, loan, coll string) uint64 {
 	pool.StubSet(cross(cur), POOL, 0, 0, false)
 	testing.SetRealm(testing.NewUserRealm(Owner()))
-	aid := QueueCreateMarket(cross(cur), loan, coll, POOL, 1800, 200,
+	aid := QueueCreateMarket(cross(cur), loan, coll, POOL, 1800, 200, "0",
 		60*pct, 70*pct, 8*pct, 50*pct, 10*pct,
 		1_000_000_000, 1_000_000_000, 1_000_000_000,
 		2*pct, 5*pct, 75*pct, 80*pct, treasury)
@@ -234,9 +234,9 @@ func TestReviewOracleMigration(cur realm, t *testing.T) {
 	pool.StubSet(cross(cur), newPool, 0, 0, false)
 	testing.SetRealm(testing.NewUserRealm(Owner()))
 	aborts(t, "pool must pair", func() {
-		QueueSetOracle(cross(cur), id, "gno.land/r/x.A:gno.land/r/x.B:500", 1800, 200)
+		QueueSetOracle(cross(cur), id, "gno.land/r/x.A:gno.land/r/x.B:500", 1800, 200, "0")
 	})
-	aid := QueueSetOracle(cross(cur), id, newPool, 1800, 200)
+	aid := QueueSetOracle(cross(cur), id, newPool, 1800, 200, "0")
 	testing.SkipHeights(Delay()/5 + 1)
 	testing.SetRealm(testing.NewUserRealm(Owner()))
 	Execute(cross(cur), aid)

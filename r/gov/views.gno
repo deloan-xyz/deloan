@@ -107,11 +107,11 @@ func argsJSON(p *proposal) string {
 		return `{"market":` + strconv.FormatUint(p.MarketID, 10) + `,"params":` + params + `}`
 	case "list":
 		return `{"loan":` + q(p.LoanToken) + `,"collateral":` + q(p.CollToken) + `,"pool":` + q(p.PoolPath) +
-			`,"window":` + strconv.FormatUint(uint64(p.Window), 10) + `,"maxDeviation":` + strconv.Itoa(int(p.MaxDeviation)) +
+			`,"window":` + strconv.FormatUint(uint64(p.Window), 10) + `,"maxDeviation":` + strconv.Itoa(int(p.MaxDeviation)) + `,"minLiquidity":` + q(p.MinLiquidity) +
 			`,"feeRecipient":` + q(p.Addr.String()) + `,"params":` + params + `}`
 	case "oracle":
 		return `{"market":` + strconv.FormatUint(p.MarketID, 10) + `,"pool":` + q(p.PoolPath) +
-			`,"window":` + strconv.FormatUint(uint64(p.Window), 10) + `,"maxDeviation":` + strconv.Itoa(int(p.MaxDeviation)) + `}`
+			`,"window":` + strconv.FormatUint(uint64(p.Window), 10) + `,"maxDeviation":` + strconv.Itoa(int(p.MaxDeviation)) + `,"minLiquidity":` + q(p.MinLiquidity) + `}`
 	case "fee":
 		return `{"market":` + strconv.FormatUint(p.MarketID, 10) + `,"recipient":` + q(p.Addr.String()) + `}`
 	case "freeze", "unfreeze", "unpause":

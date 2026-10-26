@@ -97,12 +97,15 @@ func oracleJSON(e *entry, q Quote) string {
 	b.str("pool", e.Oracle.PoolPath)
 	b.num("window", strconv.FormatUint(uint64(e.Oracle.Window), 10))
 	b.num("maxDeviation", strconv.FormatInt(int64(e.Oracle.MaxDeviation), 10))
+	b.str("minLiquidity", minLiq(e))
 	switch {
 	case q.Err != nil:
 		b.str("status", "unavailable")
 		b.str("reason", q.Err.Error())
 	case q.Deviation() > e.Oracle.MaxDeviation:
 		b.str("status", "moving")
+	case q.Thin:
+		b.str("status", "thin")
 	default:
 		b.str("status", "ok")
 	}
@@ -110,6 +113,9 @@ func oracleJSON(e *entry, q Quote) string {
 		b.str("price", q.Price.Dec())
 		b.num("twapTick", strconv.FormatInt(int64(q.TwapTick), 10))
 		b.num("spotTick", strconv.FormatInt(int64(q.SpotTick), 10))
+		if q.Liquidity != nil {
+			b.str("liquidity", q.Liquidity.Dec())
+		}
 	}
 	return b.end()
 }

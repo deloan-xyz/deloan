@@ -2,7 +2,7 @@
 //
 // It is staged at the real path only while local tests run and must never be
 // deployed. It reproduces the exact signatures Deloan calls on mainnet
-// (ExistsPoolPath, Observe, GetSlot0Tick) and adds StubSet so tests can put
+// (ExistsPoolPath, Observe, GetSlot0Tick, GetSlot0Unlocked) and adds StubSet so tests can put
 // the TWAP, the spot tick and oracle failures wherever they need them.
 package pool
 
@@ -10,12 +10,15 @@ import (
 	"errors"
 
 	"gno.land/p/nt/avl/v0"
+	u256 "gno.land/p/onbloc/uint256/v0"
 )
 
 type state struct {
 	twap, spot int32
 	down       bool
 	card       uint16
+	locked     bool
+	liquidity  string
 }
 
 // Slot0 mirrors the one method Deloan uses from the real pool.Slot0.
@@ -28,11 +31,22 @@ var pools = avl.NewTree()
 // StubSet creates or updates a stub pool. down makes Observe fail the way the
 // real pool does when it lacks observation history for the window.
 func StubSet(cur realm, poolPath string, twap, spot int32, down bool) {
-	card := uint16(65535)
+	card, locked, liq := uint16(65535), false, "1000000000000000000000"
 	if old := get(poolPath); old != nil {
-		card = old.card
+		card, locked, liq = old.card, old.locked, old.liquidity
 	}
-	pools.Set(poolPath, &state{twap: twap, spot: spot, down: down, card: card})
+	pools.Set(poolPath, &state{twap: twap, spot: spot, down: down, card: card, locked: locked, liquidity: liq})
+}
+
+// StubSetLocked locks or unlocks the pool (slot0.unlocked = !locked).
+func StubSetLocked(cur realm, poolPath string, locked bool) { get(poolPath).locked = locked }
+
+// StubSetLiquidity sets the in-range liquidity (default 1e21), held constant
+// over the whole window. Observe reports it through the seconds-per-liquidity
+// accumulator, as the real pool does; a value that does not parse makes that
+// accumulator unreadable.
+func StubSetLiquidity(cur realm, poolPath string, liquidity string) {
+	get(poolPath).liquidity = liquidity
 }
 
 // StubSetCardinality sets the observation buffer size (default 65535).
@@ -69,7 +83,7 @@ func Observe(poolPath string, secondsAgos []uint32) ([]int64, []string, error) {
 	for i, ago := range secondsAgos {
 		// Cumulative consistent with a constant tick of s.twap.
 		cums[i] = -int64(s.twap) * int64(ago)
-		spl[i] = "0"
+		spl[i] = secondsPerLiquidity(s.liquidity, ago)
 	}
 	return cums, spl, nil
 }
@@ -80,6 +94,30 @@ func GetSlot0Tick(poolPath string) (int32, error) {
 		return 0, errors.New("pool not found")
 	}
 	return s.spot, nil
+}
+
+func GetSlot0Unlocked(poolPath string) (bool, error) {
+	s := get(poolPath)
+	if s == nil {
+		return false, errors.New("pool not found")
+	}
+	return !s.locked, nil
+}
+
+// secondsPerLiquidity is the X128 accumulator `ago` seconds back for a
+// constant liquidity: base - ago * 2^128 / L. Zero liquidity adds nothing.
+func secondsPerLiquidity(liquidity string, ago uint32) string {
+	l, err := u256.FromDecimal(liquidity)
+	if err != nil {
+		return "unreadable"
+	}
+	base := new(u256.Uint).Lsh(u256.NewUint(1), 200)
+	if l.IsZero() {
+		return base.Dec()
+	}
+	per := new(u256.Uint).Div(new(u256.Uint).Lsh(u256.NewUint(1), 128), l)
+	back := new(u256.Uint).Mul(per, u256.NewUint(uint64(ago)))
+	return new(u256.Uint).Sub(base, back).Dec()
 }
 
 // StubRemove deletes a stub pool, standing in for a pool that GnoSwap no

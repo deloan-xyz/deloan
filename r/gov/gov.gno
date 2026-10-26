@@ -214,6 +214,7 @@ type proposal struct {
 	PoolPath     string
 	Window       uint32
 	MaxDeviation int32
+	MinLiquidity string
 	P            params
 	Cfg          [3]int64 // config: quorum bps, proposal tokens, voting period
 }
@@ -222,7 +223,7 @@ type proposal struct {
 type params struct {
 	MaxLTV, LLTV, Bonus, CloseFactor, ReserveFactor uint64
 	SupplyCap, BorrowCap, CollateralCap             int64
-	RateBase, RateSlope1, RateSlope2, RateKink          uint64
+	RateBase, RateSlope1, RateSlope2, RateKink      uint64
 }
 
 func (p params) check() {
@@ -321,8 +322,10 @@ func ProposeParams(cur realm, title string, marketID uint64,
 
 // ProposeListing lists an asset: a new isolated market lending loanToken
 // against collateralToken, priced by poolPath's time-weighted average.
+// minLiquidity is the pool's in-range liquidity below which borrowing stops
+// (decimal; "0" = no floor).
 func ProposeListing(cur realm, title string,
-	loanToken, collateralToken, poolPath string, window uint32, maxDeviation int32,
+	loanToken, collateralToken, poolPath string, window uint32, maxDeviation int32, minLiquidity string,
 	maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 	supplyCap, borrowCap, collateralCap int64,
 	rateBase, rateSlope1, rateSlope2, rateKink uint64,
@@ -333,7 +336,7 @@ func ProposeListing(cur realm, title string,
 	pr.check()
 	grc20reg.MustGet(loanToken)
 	grc20reg.MustGet(collateralToken)
-	if r := markets.CheckOracle(poolPath, loanToken, collateralToken, window, maxDeviation); r != "" {
+	if r := markets.CheckOracle(poolPath, loanToken, collateralToken, window, maxDeviation, minLiquidity); r != "" {
 		panic(errors.New(r))
 	}
 	if !feeRecipient.IsValid() {
@@ -341,6 +344,7 @@ func ProposeListing(cur realm, title string,
 	}
 	p := open(cur, "list", title, false)
 	p.LoanToken, p.CollToken, p.PoolPath, p.Window, p.MaxDeviation = loanToken, collateralToken, poolPath, window, maxDeviation
+	p.MinLiquidity = minLiquidity
 	p.P, p.Addr = pr, feeRecipient
 	return emitOpened(p)
 }
@@ -360,19 +364,19 @@ func ProposeMarketSwitch(cur realm, title string, marketID uint64, action string
 	return emitOpened(p)
 }
 
-// ProposeOracle changes a market's averaging window and spike tolerance,
-// and optionally its pool (poolPath "" keeps the current one).
-func ProposeOracle(cur realm, title string, marketID uint64, poolPath string, window uint32, maxDeviation int32) uint64 {
+// ProposeOracle changes a market's averaging window, spike tolerance and pool
+// liquidity floor, and optionally its pool (poolPath "" keeps the current one).
+func ProposeOracle(cur realm, title string, marketID uint64, poolPath string, window uint32, maxDeviation int32, minLiquidity string) uint64 {
 	loan, coll := markets.MarketTokens(marketID)
 	check := poolPath
 	if check == "" {
 		check = markets.OraclePool(marketID)
 	}
-	if r := markets.CheckOracle(check, loan, coll, window, maxDeviation); r != "" {
+	if r := markets.CheckOracle(check, loan, coll, window, maxDeviation, minLiquidity); r != "" {
 		panic(errors.New(r))
 	}
 	p := open(cur, "oracle", title, false)
-	p.MarketID, p.PoolPath, p.Window, p.MaxDeviation = marketID, poolPath, window, maxDeviation
+	p.MarketID, p.PoolPath, p.Window, p.MaxDeviation, p.MinLiquidity = marketID, poolPath, window, maxDeviation, minLiquidity
 	return emitOpened(p)
 }
 
@@ -568,11 +572,11 @@ func Execute(cur realm, id uint64) string {
 			pr.MaxLTV, pr.LLTV, pr.Bonus, pr.CloseFactor, pr.ReserveFactor,
 			pr.SupplyCap, pr.BorrowCap, pr.CollateralCap, pr.RateBase, pr.RateSlope1, pr.RateSlope2, pr.RateKink))
 	case "list":
-		p.Result = queued(markets.QueueCreateMarket(cross(cur), p.LoanToken, p.CollToken, p.PoolPath, p.Window, p.MaxDeviation,
+		p.Result = queued(markets.QueueCreateMarket(cross(cur), p.LoanToken, p.CollToken, p.PoolPath, p.Window, p.MaxDeviation, p.MinLiquidity,
 			pr.MaxLTV, pr.LLTV, pr.Bonus, pr.CloseFactor, pr.ReserveFactor,
 			pr.SupplyCap, pr.BorrowCap, pr.CollateralCap, pr.RateBase, pr.RateSlope1, pr.RateSlope2, pr.RateKink, p.Addr))
 	case "oracle":
-		p.Result = queued(markets.QueueSetOracle(cross(cur), p.MarketID, p.PoolPath, p.Window, p.MaxDeviation))
+		p.Result = queued(markets.QueueSetOracle(cross(cur), p.MarketID, p.PoolPath, p.Window, p.MaxDeviation, p.MinLiquidity))
 	case "fee":
 		p.Result = queued(markets.QueueSetFeeRecipient(cross(cur), p.MarketID, p.Addr))
 	case "freeze":

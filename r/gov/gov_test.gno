@@ -73,7 +73,7 @@ func setup(cur realm, t *testing.T) uint64 {
 	_ = testtokens.BalanceOf("LOAN", self) // loads the test tokens into grc20reg
 	pool.StubSet(cross(cur), POOL, 0, 0, false)
 	testing.SetRealm(testing.NewUserRealm(admin))
-	aid := markets.QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 1800, 200,
+	aid := markets.QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 1800, 200, "0",
 		60*pct, 70*pct, 8*pct, 50*pct, 10*pct,
 		1_000_000_000, 1_000_000_000, 1_000_000_000,
 		2*pct, 5*pct, 75*pct, 80*pct, treasury)
@@ -312,7 +312,7 @@ func listingByVote(cur realm, t *testing.T) {
 	before := markets.MarketCount()
 	testing.SetRealm(testing.NewUserRealm(alice))
 	maxLTV, lltv, bonus, cf, rf, sc, bc, cc, b0, s1, s2, k := paramsArgs(70*pct, 8*pct)
-	lid := ProposeListing(cross(cur), "list COLL loans against LOAN", COLL, LOAN, POOL, 1800, 200,
+	lid := ProposeListing(cross(cur), "list COLL loans against LOAN", COLL, LOAN, POOL, 1800, 200, "0",
 		maxLTV, lltv, bonus, cf, rf, sc, bc, cc, b0, s1, s2, k, treasury)
 	for _, v := range []address{alice, bob, eve, dave, frank} {
 		testing.SetRealm(testing.NewUserRealm(v))

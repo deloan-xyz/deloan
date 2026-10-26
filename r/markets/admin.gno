@@ -98,6 +98,7 @@ type action struct {
 	// CreateMarket, SetOracle
 	Window       uint32
 	MaxDeviation int32
+	MinLiquidity string
 	// SetFeeRecipient, SetGuardian, TransferOwnership, CreateMarket (fee recipient)
 	Addr address
 	// SetDelay
@@ -159,7 +160,7 @@ func CheckLLTVChange(marketID uint64, lltv uint64) string {
 
 // CheckOracle reports whether a pool can price a loan/collateral pair with
 // these tolerances ("" if so, otherwise the reason).
-func CheckOracle(poolPath, loanToken, collateralToken string, window uint32, maxDeviation int32) (reason string) {
+func CheckOracle(poolPath, loanToken, collateralToken string, window uint32, maxDeviation int32, minLiquidity string) (reason string) {
 	defer func() {
 		if r := recover(); r != nil {
 			if err, ok := r.(error); ok {
@@ -172,7 +173,7 @@ func CheckOracle(poolPath, loanToken, collateralToken string, window uint32, max
 	if loanToken == collateralToken {
 		return errPoolTokens.Error()
 	}
-	newOracleConfig(poolPath, loanToken, collateralToken, window, maxDeviation)
+	newOracleConfig(poolPath, loanToken, collateralToken, window, maxDeviation, minLiquidity)
 	return ""
 }
 
@@ -285,7 +286,7 @@ func RevokeGuardian(cur realm) {
 // QueueCreateMarket proposes a new market. WAD fields use 1e18 = 100%;
 // caps are in base units; feeRecipient receives the reserve factor as supply.
 func QueueCreateMarket(cur realm,
-	loanToken, collateralToken, poolPath string, window uint32, maxDeviation int32,
+	loanToken, collateralToken, poolPath string, window uint32, maxDeviation int32, minLiquidity string,
 	maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 	supplyCap, borrowCap, collateralCap int64,
 	rateBase, rateSlope1, rateSlope2, rateKink uint64,
@@ -297,13 +298,13 @@ func QueueCreateMarket(cur realm,
 	}
 	grc20reg.MustGet(loanToken)
 	grc20reg.MustGet(collateralToken)
-	newOracleConfig(poolPath, loanToken, collateralToken, window, maxDeviation) // validate now
+	newOracleConfig(poolPath, loanToken, collateralToken, window, maxDeviation, minLiquidity) // validate now
 	if !feeRecipient.IsValid() {
 		panic(errBadAddress)
 	}
 	return enqueue(&action{
 		Kind: kindCreateMarket, LoanToken: loanToken, CollateralToken: collateralToken,
-		PoolPath: poolPath, Window: window, MaxDeviation: maxDeviation, Addr: feeRecipient,
+		PoolPath: poolPath, Window: window, MaxDeviation: maxDeviation, MinLiquidity: minLiquidity, Addr: feeRecipient,
 		Params: buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor,
 			supplyCap, borrowCap, collateralCap, rateBase, rateSlope1, rateSlope2, rateKink),
 		Summary: "borrow " + loanToken + " against " + collateralToken,
@@ -326,20 +327,20 @@ func QueueSetParams(cur realm, marketID uint64,
 	})
 }
 
-// QueueSetOracle proposes a new TWAP window and deviation tolerance, and
-// optionally a new pool (poolPath "" keeps the current one). A new pool must
+// QueueSetOracle proposes a new TWAP window, deviation tolerance and pool
+// liquidity floor (in-range liquidity, decimal; "0" = off), and optionally a new pool (poolPath "" keeps the current one). A new pool must
 // pair the same two tokens; this is the remedy if GnoSwap migrates the pool.
-func QueueSetOracle(cur realm, marketID uint64, poolPath string, window uint32, maxDeviation int32) uint64 {
+func QueueSetOracle(cur realm, marketID uint64, poolPath string, window uint32, maxDeviation int32, minLiquidity string) uint64 {
 	assertOwner(cur)
 	e := mustGet(marketID)
 	if poolPath == "" {
 		c := e.Oracle
-		c.setTolerances(window, maxDeviation) // validate now
+		c.setTolerances(window, maxDeviation, minLiquidity) // validate now
 	} else {
-		newOracleConfig(poolPath, e.LoanToken, e.CollateralToken, window, maxDeviation)
+		newOracleConfig(poolPath, e.LoanToken, e.CollateralToken, window, maxDeviation, minLiquidity)
 	}
 	return enqueue(&action{Kind: kindSetOracle, MarketID: marketID, PoolPath: poolPath,
-		Window: window, MaxDeviation: maxDeviation,
+		Window: window, MaxDeviation: maxDeviation, MinLiquidity: minLiquidity,
 		Summary: "oracle " + poolPath + " window " + strconv.FormatUint(uint64(window), 10) + "s for market " + key(marketID)})
 }
 
@@ -405,7 +406,7 @@ func Execute(cur realm, actionID uint64) uint64 {
 		nextID++
 		marketsByID.Set(key(created), &entry{
 			ID: created, LoanToken: a.LoanToken, CollateralToken: a.CollateralToken,
-			Oracle: newOracleConfig(a.PoolPath, a.LoanToken, a.CollateralToken, a.Window, a.MaxDeviation),
+			Oracle: newOracleConfig(a.PoolPath, a.LoanToken, a.CollateralToken, a.Window, a.MaxDeviation, a.MinLiquidity),
 			M:      market.New(a.Params, a.Addr, t),
 		})
 	case kindSetParams:
@@ -417,9 +418,9 @@ func Execute(cur realm, actionID uint64) uint64 {
 	case kindSetOracle:
 		e := mustGet(a.MarketID)
 		if a.PoolPath == "" {
-			e.Oracle.setTolerances(a.Window, a.MaxDeviation)
+			e.Oracle.setTolerances(a.Window, a.MaxDeviation, a.MinLiquidity)
 		} else {
-			e.Oracle = newOracleConfig(a.PoolPath, e.LoanToken, e.CollateralToken, a.Window, a.MaxDeviation)
+			e.Oracle = newOracleConfig(a.PoolPath, e.LoanToken, e.CollateralToken, a.Window, a.MaxDeviation, a.MinLiquidity)
 		}
 	case kindSetFeeRecipient:
 		m := mustGet(a.MarketID).M

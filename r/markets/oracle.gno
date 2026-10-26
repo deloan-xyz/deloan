@@ -43,6 +43,18 @@ import (
 //     time, so that attack is impossible (internal review).
 //     NOTE: this reads gno.land/r/gnoswap/halt/v1. If GnoSwap moves to a new
 //     halt version, this check goes stale; the guardian can still pause.
+//   - While the pool is locked (unlocked=false in slot0) nobody can swap, yet
+//     Observe still answers with a frozen price. That counts as unavailable,
+//     like a halt: liquidators could not sell, and the price is not a market.
+//   - New risk also needs the pool's liquidity, averaged over the same window
+//     as the price, to be at least MinLiquidity. The cost of moving the TWAP
+//     scales with that liquidity, and the caps were sized against it; a
+//     drained pool would make the price cheap to push. The average is the
+//     harmonic mean from the pool's own seconds-per-liquidity accumulator, so
+//     liquidity added for a block or two to pass the check barely counts.
+//     Below the floor, borrows and collateral withdrawals stop; liquidations
+//     continue on the TWAP so lenders stay protected. 0 turns the floor off
+//     and is shown as such in every view.
 
 const (
 	MinWindow       uint32 = 600   // 10 minutes
@@ -61,6 +73,9 @@ var (
 	errCardinality  = errors.New("markets: oracle unavailable: pool keeps too few observations for the window")
 	errPoolGone     = errors.New("markets: oracle unavailable: pool not found")
 	errPoolUpgraded = errors.New("markets: oracle unavailable: GnoSwap pool implementation changed; awaiting owner re-approval")
+	errPoolLocked   = errors.New("markets: oracle unavailable: GnoSwap pool is locked")
+	errMinLiquidity = errors.New("markets: invalid minimum pool liquidity")
+	errThinPool     = errors.New("markets: pool liquidity below the market's floor; borrowing paused until it recovers")
 )
 
 // CardinalityMargin is added to the window: at 1 s blocks a ring of exactly
@@ -72,11 +87,12 @@ type OracleConfig struct {
 	Impl               string // pinned GnoSwap pool implementation path
 	PoolPath           string // GnoSwap pool path "token0:token1:fee"
 	CollateralIsToken0 bool
-	Window             uint32 // TWAP seconds
-	MaxDeviation       int32  // ticks allowed between spot and TWAP for new risk
+	Window             uint32     // TWAP seconds
+	MaxDeviation       int32      // ticks allowed between spot and TWAP for new risk
+	MinLiquidity       *u256.Uint // in-range pool liquidity required for new risk; 0 = off
 }
 
-func newOracleConfig(poolPath, loanToken, collateralToken string, window uint32, maxDeviation int32) OracleConfig {
+func newOracleConfig(poolPath, loanToken, collateralToken string, window uint32, maxDeviation int32, minLiquidity string) OracleConfig {
 	parts := strings.Split(poolPath, ":")
 	if len(parts) != 3 {
 		panic(errPoolTokens)
@@ -93,18 +109,22 @@ func newOracleConfig(poolPath, loanToken, collateralToken string, window uint32,
 	}
 	c := OracleConfig{PoolPath: poolPath, CollateralIsToken0: t0 == collateralToken,
 		Impl: pool.GetImplementationPackagePath()}
-	c.setTolerances(window, maxDeviation)
+	c.setTolerances(window, maxDeviation, minLiquidity)
 	return c
 }
 
-func (c *OracleConfig) setTolerances(window uint32, maxDeviation int32) {
+func (c *OracleConfig) setTolerances(window uint32, maxDeviation int32, minLiquidity string) {
 	if window < MinWindow || window > MaxWindow {
 		panic(errWindow)
 	}
 	if maxDeviation < 1 || maxDeviation > MaxMaxDeviation {
 		panic(errDeviation)
 	}
-	c.Window, c.MaxDeviation = window, maxDeviation
+	minLiq, err := u256.FromDecimal(minLiquidity)
+	if err != nil {
+		panic(errMinLiquidity)
+	}
+	c.Window, c.MaxDeviation, c.MinLiquidity = window, maxDeviation, minLiq
 	c.Impl = pool.GetImplementationPackagePath() // (re)approval re-pins
 }
 
@@ -113,7 +133,11 @@ type Quote struct {
 	Price    *u256.Uint // loan units per collateral unit, 1e36-scaled; nil if Err
 	TwapTick int32      // pool tick (token1 per token0), not direction-adjusted
 	SpotTick int32
-	Err      error
+	// Liquidity is the pool's in-range liquidity (nil if unreadable). Thin
+	// reports it below MinLiquidity; only new risk refuses a thin pool.
+	Liquidity *u256.Uint
+	Thin      bool
+	Err       error
 }
 
 // Deviation is |spot - twap| in ticks.
@@ -139,12 +163,15 @@ func (c OracleConfig) read() Quote {
 	if pool.GetImplementationPackagePath() != c.Impl {
 		return Quote{Err: errPoolUpgraded}
 	}
+	if unlocked, err := pool.GetSlot0Unlocked(c.PoolPath); err != nil || !unlocked {
+		return Quote{Err: errPoolLocked}
+	}
 	slot0 := pool.GetSlot0(c.PoolPath)
 	if uint32(slot0.ObservationCardinality()) < c.Window+CardinalityMargin {
 		return Quote{Err: errCardinality}
 	}
-	cums, _, err := pool.Observe(c.PoolPath, []uint32{c.Window, 0})
-	if err != nil || len(cums) != 2 {
+	cums, spl, err := pool.Observe(c.PoolPath, []uint32{c.Window, 0})
+	if err != nil || len(cums) != 2 || len(spl) != 2 {
 		return Quote{Err: errOracleDown}
 	}
 	twap := tickprice.MeanTick(cums[0], cums[1], c.Window)
@@ -160,7 +187,26 @@ func (c OracleConfig) read() Quote {
 	if p.IsZero() {
 		return Quote{Err: errOracleDown, TwapTick: twap, SpotTick: spot}
 	}
-	return Quote{Price: p, TwapTick: twap, SpotTick: spot}
+	q := Quote{Price: p, TwapTick: twap, SpotTick: spot}
+	q.Liquidity = meanLiquidity(spl[0], spl[1], c.Window)
+	q.Thin = c.MinLiquidity != nil && !c.MinLiquidity.IsZero() &&
+		(q.Liquidity == nil || q.Liquidity.Lt(c.MinLiquidity))
+	return q
+}
+
+// meanLiquidity is the harmonic mean in-range liquidity over the window:
+// window * 2^128 / (secondsPerLiquidityX128 now - then). nil when it cannot
+// be read or no liquidity was in range at all; the caller treats nil as thin
+// (fail closed for new risk).
+func meanLiquidity(then, now string, window uint32) *u256.Uint {
+	a, err1 := u256.FromDecimal(then)
+	b, err2 := u256.FromDecimal(now)
+	if err1 != nil || err2 != nil || !b.Gt(a) {
+		return nil
+	}
+	d := new(u256.Uint).Sub(b, a)
+	num := new(u256.Uint).Lsh(u256.NewUint(uint64(window)), 128)
+	return new(u256.Uint).Div(num, d)
 }
 
 // priceForNewRisk is the price for borrows and collateral withdrawals.
@@ -171,6 +217,9 @@ func (c OracleConfig) priceForNewRisk() *u256.Uint {
 	}
 	if q.Deviation() > c.MaxDeviation {
 		panic(errOracleMoving)
+	}
+	if q.Thin {
+		panic(errThinPool)
 	}
 	return q.Price
 }

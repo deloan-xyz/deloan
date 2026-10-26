@@ -53,7 +53,7 @@ func fund(cur realm, who address, sym string, amount int64) {
 func createMarket(cur realm, t *testing.T) uint64 {
 	pool.StubSet(cross(cur), POOL, 0, 0, false)
 	testing.SetRealm(testing.NewUserRealm(admin))
-	aid := QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 1800, 200,
+	aid := QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 1800, 200, "0",
 		60*pct, 70*pct, 8*pct, 50*pct, 10*pct,
 		1_000_000_000, 1_000_000_000, 1_000_000_000,
 		2*pct, 5*pct, 75*pct, 80*pct, treasury)
@@ -244,15 +244,15 @@ func TestMarketCreationValidation(cur realm, t *testing.T) {
 	// TestGuardianAndTimelock hands ownership to carol; use whoever owns now.
 	testing.SetRealm(testing.NewUserRealm(Owner()))
 	aborts(t, "pool must pair", func() {
-		QueueCreateMarket(cross(cur), LOAN, COLL, "gno.land/r/x.A:gno.land/r/x.B:3000", 1800, 200,
+		QueueCreateMarket(cross(cur), LOAN, COLL, "gno.land/r/x.A:gno.land/r/x.B:3000", 1800, 200, "0",
 			60*pct, 70*pct, 8*pct, 50*pct, 10*pct, 1, 1, 1, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
 	})
 	aborts(t, "window", func() {
-		QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 60, 200,
+		QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 60, 200, "0",
 			60*pct, 70*pct, 8*pct, 50*pct, 10*pct, 1, 1, 1, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
 	})
 	aborts(t, "bonus", func() {
-		QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 1800, 200,
+		QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 1800, 200, "0",
 			60*pct, 95*pct, 10*pct, 50*pct, 10*pct, 1, 1, 1, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
 	})
 }

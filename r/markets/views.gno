@@ -141,6 +141,7 @@ func renderMarket(id uint64) string {
 	row("Oracle pool", "`"+e.Oracle.PoolPath+"`")
 	row("TWAP window", strconv.FormatUint(uint64(e.Oracle.Window), 10)+" s")
 	row("Max spot deviation", strconv.FormatInt(int64(e.Oracle.MaxDeviation), 10)+" ticks")
+	row("Min pool liquidity", minLiq(e))
 	row("Oracle", oracleStatus(e))
 	row("Positions", strconv.Itoa(m.PositionCount()))
 	row("Last accrual", strconv.FormatInt(m.LastUpdate, 10))
@@ -242,7 +243,19 @@ func oracleStatus(e *entry) string {
 	if q.Deviation() > e.Oracle.MaxDeviation {
 		return "moving (" + strconv.FormatInt(int64(q.Deviation()), 10) + " ticks)"
 	}
+	if q.Thin {
+		return "thin pool (borrowing paused)"
+	}
 	return "ok"
+}
+
+// minLiq is the liquidity floor as text; "0 (off)" when disabled.
+func minLiq(e *entry) string {
+	m := e.Oracle.MinLiquidity
+	if m == nil || m.IsZero() {
+		return "0 (off)"
+	}
+	return m.Dec()
 }
 
 // amount formats base units as a decimal using the token's decimals.

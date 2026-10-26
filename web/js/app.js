@@ -198,8 +198,8 @@ function statusBadge(m) {
 
 function oracleBadge(m) {
   const s = m.oracle.status;
-  const cls = s === "ok" ? "good" : s === "moving" ? "warn" : "bad";
-  const label = s === "ok" ? "Price feed live" : s === "moving" ? "Price moving" : "Price feed paused";
+  const cls = s === "ok" ? "good" : s === "moving" || s === "thin" ? "warn" : "bad";
+  const label = s === "ok" ? "Price feed live" : s === "moving" ? "Price moving" : s === "thin" ? "Pool too thin" : "Price feed paused";
   const tip = m.oracle.reason ? ` title="${esc(m.oracle.reason)}"` : "";
   return `<span class="badge ${cls}"${tip}>${label}</span>`;
 }
@@ -403,6 +403,7 @@ function analyse(m, pos, tab, text) {
   if (amount > max) { out.error = `More than ${limitLabel.toLowerCase()} (${units(max, t.decimals)} ${t.symbol}).`; return out; }
   if (m.paused && !["repay", "collateral"].includes(tab)) { out.error = "This market is paused. Repaying and adding collateral still work."; return out; }
   if (m.frozen && ["supply", "borrow"].includes(tab)) { out.error = "This market is frozen: no new supply or borrowing. Exits still work."; return out; }
+  if (cfg.price && m.oracle.status === "thin") { out.error = "The price pool is thinner than this market's floor, so borrowing and removing collateral wait until liquidity returns. Repaying and adding collateral still work."; return out; }
   if (cfg.price && m.oracle.status !== "ok") { out.error = "The price feed is not settled right now, so borrowing and removing collateral wait. Try again shortly."; return out; }
 
   let nColl = coll, nDebt = debt;
@@ -670,7 +671,7 @@ function proposeForm() {
   else if (f.pkind === "list") fields = input("pl_loan", "Token lent (grc20 key)", "", "gno.land/r/.../token.SYM") +
     input("pl_coll", "Collateral token (grc20 key)", "", "gno.land/r/.../token.SYM") +
     input("pl_pool", "Price pool path", "", "token0:token1:3000") + input("pl_window", "Price average", "min", "30") +
-    input("pl_dev", "Spike brake", "ticks", "200") + input("pl_fee", "Fee recipient", "", "g1...") + riskFields;
+    input("pl_dev", "Spike brake", "ticks", "200") + input("pl_minliq", "Pool liquidity floor", "", "0 = none") + input("pl_fee", "Fee recipient", "", "g1...") + riskFields;
   else if (["freeze", "unfreeze", "unpause"].includes(f.pkind)) fields = marketSel;
   else if (f.pkind === "weights") fields = input("pw_nft", "NFT share of every decision", "%", "30");
 
@@ -725,8 +726,10 @@ function proposalArgs() {
       if (!pool.includes(":")) return { error: "Price pool: a pool path like token0:token1:fee." };
       const win = Math.round(Number(f.pl_window || "30") * 60), dev = Number(f.pl_dev || "200");
       if (!(win >= 600) || !(dev > 0)) return { error: "Price average at least 10 minutes; spike brake above 0." };
+      const minLiq = String(f.pl_minliq || "0").trim();
+      if (!/^\d+$/.test(minLiq)) return { error: "Pool liquidity floor: a whole number (0 for none)." };
       if (!/^g1[02-9ac-hj-np-z]{38}$/.test(fee)) return { error: "Fee recipient: a g1 address." };
-      return { func: "ProposeListing", args: [titleText, loan, coll, pool, win, dev, ...r.values, fee] };
+      return { func: "ProposeListing", args: [titleText, loan, coll, pool, win, dev, minLiq, ...r.values, fee] };
     }
     case "freeze": case "unfreeze": case "unpause":
       if (!m) return { error: "Pick a market." };
@@ -761,6 +764,8 @@ function viewDao() {
 // ---------- Dashboard and Oracle ----------
 
 // Whole loan tokens per whole collateral token at a market's oracle price.
+// Pool liquidity is a raw on-chain number with no unit; show it compactly, e.g. 2.42e15.
+const liqNum = (x) => { const n = Number(x); return n >= 1e6 ? n.toExponential(2).replace("e+", "e") : String(x); };
 const priceNum = (m) => m.oracle.price ? Number(BigInt(m.oracle.price)) / 1e36 * 10 ** (m.collateral.decimals - m.loan.decimals) : null;
 const sym = (t) => t.wrapsNative ? "GNOT" : t.symbol;
 const wholes = (v, t) => Number(BigInt(v)) / 10 ** t.decimals;
@@ -902,6 +907,7 @@ function viewOracle() {
         <dt>Oracle price<div class="faint">${Math.round(o.window / 60)}-minute average, used for liquidations</div></dt><dd><b>${both(pn)}</b></dd>
         <dt>Live pool price</dt><dd>${both(spot)}</dd>
         <dt>Gap, live vs average<div class="faint">new loans pause above ${limit.toFixed(2)}%</div></dt><dd>${gap == null ? "n/a" : gap > limit ? `<span class="badge bad">${gap.toFixed(2)}%</span>` : `${gap.toFixed(2)}%`}</dd>
+        <dt>Pool liquidity<div class="faint">${/^0\b/.test(o.minLiquidity || "0") ? "no floor set" : `new loans pause below ${liqNum(o.minLiquidity)}`}</div></dt><dd>${o.liquidity ? (o.status === "thin" ? `<span class="badge warn">${liqNum(o.liquidity)}</span>` : liqNum(o.liquidity)) : "n/a"}</dd>
         ${o.reason ? `<dt>Why paused</dt><dd>${esc(o.reason)}</dd>` : ""}
       </dl>
       <p class="note">Used by ${ms.map((x) => `<a href="#/market/${x.id}">${title(x)}</a>`).join(" and ")}.</p>
@@ -917,7 +923,8 @@ function viewOracle() {
       <div class="card card-pad"><h2>How prices protect you</h2><div class="explain">
         <p><b>Time-averaged.</b> Liquidations use the ${win}-minute average, never the live price, so one large trade or a brief wick cannot trigger them.</p>
         <p><b>Spike brake.</b> If the live price runs away from the average, new borrowing and collateral withdrawals pause until it settles. Repaying and adding collateral always work.</p>
-        <p><b>Fails closed.</b> If the pool is halted, lacks price history, or its code is swapped, the feed pauses rather than guess, and liquidations wait.</p>
+        <p><b>Liquidity floor.</b> Moving an average costs more the deeper the pool. If the pool's liquidity drops below the market's floor, new borrowing pauses; liquidations carry on so lenders stay covered.</p>
+        <p><b>Fails closed.</b> If the pool is halted or locked, lacks price history, or its code is swapped, the feed pauses rather than guess, and liquidations wait.</p>
         <p><b>Isolated.</b> Each market has its own settings, so a problem in one cannot spread to another.</p>
       </div></div>
     </div>

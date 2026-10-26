@@ -13,6 +13,7 @@ set -e  # lib.sh is not written for nounset or pipefail
 source "$(dirname "$0")/lib.sh"
 
 WINDOW=600
+MINLIQ=1   # liquidity floor; the rehearsal pool is tiny, mainnet uses the floor in docs/ORACLE.md
 CARD=700   # >= WINDOW + 60, the realm's floor
 
 case "${1:-}" in
@@ -33,8 +34,8 @@ markets)
   RISK=(400000000000000000 550000000000000000 100000000000000000 500000000000000000 100000000000000000)
   RATE=(20000000000000000 50000000000000000 3000000000000000000 800000000000000000)
   # m1: lend GNS against GNOT; m2: lend GNOT against GNS (caps from the risk report)
-  call radmin $MKT QueueCreateMarket "$GNS" "$WUGNOT" "$POOLP" $WINDOW 200 "${RISK[@]}" 500000000000 225000000000 250000000000 "${RATE[@]}" "$RADMIN"
-  call radmin $MKT QueueCreateMarket "$WUGNOT" "$GNS" "$POOLP" $WINDOW 200 "${RISK[@]}" 100000000000 35000000000 600000000000 "${RATE[@]}" "$RADMIN"
+  call radmin $MKT QueueCreateMarket "$GNS" "$WUGNOT" "$POOLP" $WINDOW 200 "$MINLIQ" "${RISK[@]}" 500000000000 225000000000 250000000000 "${RATE[@]}" "$RADMIN"
+  call radmin $MKT QueueCreateMarket "$WUGNOT" "$GNS" "$POOLP" $WINDOW 200 "$MINLIQ" "${RISK[@]}" 100000000000 35000000000 600000000000 "${RATE[@]}" "$RADMIN"
   sleep 65
   call radmin $MKT Execute 1
   call radmin $MKT Execute 2
