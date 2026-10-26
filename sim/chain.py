@@ -69,3 +69,23 @@ def pool_implementation(rpc):
 
 def pool_unlocked(rpc, pool=POOL_PATH):
     return first_bool(qeval(rpc, f'gno.land/r/gnoswap/pool.GetSlot0Unlocked("{pool}")'))
+
+
+def package_exists(rpc, path, timeout=20):
+    """True if a package is deployed at `path` (False only on a clean "no such package")."""
+    url = f"{rpc}/abci_query?path=%22vm/qfile%22&data=0x{path.encode().hex()}"
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        base = json.load(r)["result"]["response"]["ResponseBase"]
+    if base.get("Error"):
+        log = str(base.get("Log") or "") + str(base.get("Error"))
+        if "InvalidPackage" in log or "InvalidPkgPath" in log:
+            return False
+        raise RPCError(f"qfile {path}: {log[:200]}")
+    return bool(base.get("Data"))
+
+
+def mean_liquidity(rpc, window=1800, pool=POOL_PATH):
+    """Harmonic mean in-range liquidity over `window` s, as the markets compute it."""
+    s = qeval(rpc, f'gno.land/r/gnoswap/pool.Observe("{pool}", []uint32{{{window}, 0}})')
+    a, b = (int(x) for x in re.findall(r'\("(\d+)" string\)', s)[:2])
+    return window * 2**128 // (b - a) if b > a else 0

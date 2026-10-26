@@ -13,6 +13,7 @@ DST=/opt/deloan-watch
 install -d -m 0755 "$DST" "$DST/sim"
 install -m 0755 "$SRC/ops/depthwatch.py" "$DST/"
 install -m 0644 "$SRC/ops/notify.py" "$DST/"
+install -m 0644 "$SRC/ops/cex.py" "$DST/"
 for f in chain.py engine.py scenarios.py v3pool.py; do install -m 0644 "$SRC/sim/$f" "$DST/sim/"; done
 git -C "$SRC" rev-parse --short HEAD > "$DST/VERSION"
 
@@ -32,6 +33,9 @@ Environment=STATE_DIR=/var/lib/deloan-watch
 Environment=CAP_M1_GNS=225000
 Environment=CAP_M2_GNOT=35000
 Environment=LAUNCHED=0
+# The markets' pool liquidity floor (docs/ORACLE.md). Automatic freeze stays
+# off until a guardian key is set up: GUARDIAN_KEY, MARKETS_PKG, GNOKEY_HOME.
+Environment=MIN_LIQUIDITY=1600000000000000
 ExecStart=/usr/bin/python3 $DST/depthwatch.py
 Nice=10
 NoNewPrivileges=yes
