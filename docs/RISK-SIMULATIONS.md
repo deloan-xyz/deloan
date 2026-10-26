@@ -39,6 +39,10 @@ Launch checklist items that come from the results:
    and lower caps.
 3. Raise caps only by timelocked steps, and only after the depth and
    utilization evidence the spec's phase gates ask for.
+4. Set each market's pool liquidity floor (MinLiquidity) to the liquidity at
+   which the safe cap equals the set cap: today about 1.6e15, two thirds of
+   the pool's 2.42e15 (the watcher prints it as floor_suggest). Below it the
+   markets stop new borrows on their own (docs/ORACLE.md).
 
 ## Method and validation
 

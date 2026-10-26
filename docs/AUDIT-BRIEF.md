@@ -42,9 +42,11 @@ Toolchain: the gnoland-1 tree (`chain/mainnet` branch, e75fef82c, 2026-09-19).
   (`pool.Observe`). New risk (borrow, collateral withdrawal) also requires the
   spot tick within MaxDeviation of the TWAP. Liquidation uses the TWAP alone.
   If the TWAP cannot be read, GnoSwap has halted pools or the router, or the
-  pool keeps fewer observations than seconds in the window, every
-  price-dependent action stops, while supply, withdraw, repay and adding
-  collateral continue. The deviation gate is not relied on against an atomic
+  pool keeps fewer observations than seconds in the window, or the pool is
+  locked, every price-dependent action stops, while supply, withdraw, repay
+  and adding collateral continue. New risk also needs the pool's harmonic
+  mean liquidity over the window (from the seconds-per-liquidity
+  accumulator) at or above MinLiquidity. Full description: docs/ORACLE.md. The deviation gate is not relied on against an atomic
   attacker (see the review notes).
 - **Roles** (`r/markets/admin.gno`): the guardian acts instantly but only
   one way: freeze, pause, and cancel queued actions other than guardian and
@@ -85,10 +87,11 @@ action.
   (`g1qvtuwyxcwezfqu3fp56pr5krgfjjyumeeecmzg`) that also sets halt levels,
   can swap the implementation instantly. The realm pins the implementation
   path (`gno.land/r/gnoswap/pool/v1` today) and refuses price after a change
-  until the owner re-approves through the timelock. A pool that is locked or
-  hooked shut without a halt flag cannot be seen by the realm; the watcher
-  alerts on a lock and the guardian pauses. The halt check reads `r/gnoswap/halt/v1` specifically; if GnoSwap moves
-  to a new halt version, that check goes stale (the guardian can still pause).
+  until the owner re-approves through the timelock. Since 2026-10-26 the realm
+  refuses a locked pool (`GetSlot0Unlocked`); a pool hooked shut some other
+  way without a halt flag still cannot be seen by the realm. The halt check reads `r/gnoswap/halt/v1` specifically; if GnoSwap moves
+  to a new halt version, that check goes stale. The watcher detects halt/v2 and
+  v3 and freezes (once the automatic freeze is switched on).
 - **Tokens**: wugnot (grc20reg key `gno.land/r/gnoland/wugnot.wugnot`, ugnot
   1:1, declares 0 decimals) and GNS (`gno.land/r/gnoswap/gns.GNS`, 6
   decimals, emits new supply over time). The pool path is

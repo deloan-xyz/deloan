@@ -34,10 +34,13 @@ tolerances, fee recipient, roles, delay) waits in a public queue for at least
 
 Price = GnoSwap pool TWAP. New risk (borrow, collateral withdrawal) also needs
 spot within MaxDeviation ticks of the TWAP. Liquidation uses the TWAP alone.
-If the TWAP cannot be read, borrowing, collateral withdrawal and liquidation
-all stop; supply, withdraw, repay and adding collateral continue. The same
-happens while GnoSwap has halted its pools or router: a halted pool still
-answers reads, but with a frozen price nobody can trade at.
+New risk also needs the pool's liquidity, averaged over the same window, at
+or above the market's floor (MinLiquidity). If the TWAP cannot be read,
+borrowing, collateral withdrawal and liquidation all stop; supply, withdraw,
+repay and adding collateral continue. The same happens while GnoSwap has
+halted or locked the pool, or swapped its code: a halted or locked pool still
+answers reads, but with a frozen price nobody can trade at. Full description,
+attacks and known limits: docs/ORACLE.md.
 
 Source uses the placeholder namespace `gno.land/{p,r}/deloan`; the deploy script
 rewrites it to the dedicated deployer address.
