@@ -43,6 +43,16 @@ const MaxReserveFactor uint64 = wmath.WAD / 2
 // otherwise wrap and pass every other check).
 const MaxLiquidationBonus uint64 = wmath.WAD / 2
 
+// MinCloseFactor and MinLTVGap are floors under two parameters that a
+// careless setting could make meaningless (fifth pass V29): a close factor of
+// 1 wei lets a liquidation above FullLiquidationHF repay nothing worth the
+// gas, and a MaxLTV a hair below LLTV lets the next tick liquidate a borrower
+// who just borrowed at the limit.
+const (
+	MinCloseFactor uint64 = wmath.WAD / 10 // 10%
+	MinLTVGap      uint64 = wmath.WAD / 50 // 2 percentage points
+)
+
 // Params is a market's risk configuration. WAD fields are 1e18 = 100%.
 type Params struct {
 	MaxLTV           uint64 // borrow and collateral-withdrawal limit
@@ -53,7 +63,12 @@ type Params struct {
 	SupplyCap        int64  // max total supplied loan assets
 	BorrowCap        int64  // max total borrowed loan assets
 	CollateralCap    int64  // max total collateral
-	Rate              feerate.Kinked
+	// MinDebt is the smallest debt, in loan base units, that a borrow may
+	// open or a partial repayment may leave (0 = none), so every loan is
+	// worth a liquidator's gas (fifth pass V28). Repaying in full and
+	// liquidations are never held to it.
+	MinDebt int64
+	Rate    feerate.Kinked
 }
 
 // Validate rejects parameter sets that are malformed or unsafe.
@@ -63,7 +78,9 @@ func (p Params) Validate() error {
 		return ErrParamLTV
 	case p.LLTV >= wmath.WAD:
 		return ErrParamLTV
-	case p.CloseFactor == 0 || p.CloseFactor > wmath.WAD:
+	case p.LLTV-p.MaxLTV < MinLTVGap:
+		return ErrParamLTVGap
+	case p.CloseFactor < MinCloseFactor || p.CloseFactor > wmath.WAD:
 		return ErrParamCloseFactor
 	case p.ReserveFactor > MaxReserveFactor:
 		return ErrParamReserve
@@ -71,6 +88,8 @@ func (p Params) Validate() error {
 		return ErrParamBonus
 	case p.SupplyCap < 0 || p.BorrowCap < 0 || p.CollateralCap < 0:
 		return ErrParamCap
+	case p.MinDebt < 0 || p.MinDebt > p.BorrowCap:
+		return ErrParamMinDebt
 	}
 	// A liquidation must leave the borrower healthier, not sicker: the value
 	// seized per unit repaid, LLTV * (1 + bonus), must stay below 1.
@@ -115,6 +134,12 @@ type Market struct {
 	// forever (review F1); with it, accrual frequency does not matter.
 	FeeRemainder *u256.Uint
 
+	// ReserveRemainder does the same for the reserve's share of fees: the
+	// reserve is floored to whole units on every accrual, and without the
+	// carry, accruing often erased it while borrowers still paid the full
+	// fee (fifth pass V8, fourth pass A1).
+	ReserveRemainder *u256.Uint
+
 	// Frozen stops new exposure (supply, borrow, collateral deposits except
 	// by existing borrowers) while every exit and liquidation keeps working. Paused additionally stops
 	// withdrawals and liquidations; repaying and adding collateral stay open
@@ -142,7 +167,8 @@ func New(p Params, feeRecipient address, now int64) *Market {
 		TotalBorrowShares: u256.Zero(),
 		TotalCollateral:   u256.Zero(),
 		LastUpdate:        now,
-		FeeRemainder: u256.Zero(),
+		FeeRemainder:      u256.Zero(),
+		ReserveRemainder:  u256.Zero(),
 		positions:         avl.NewTree(),
 	}
 }
@@ -234,15 +260,38 @@ func (m *Market) Accrue(now int64) {
 	}
 	// The reserve is paid as newly minted supply shares, priced as if the reserve
 	// had not yet been added, so existing suppliers are diluted by exactly
-	// the reserve and nothing more.
-	reserve := wmath.WMulDown(fees, wmath.U(m.Params.ReserveFactor))
+	// the reserve and nothing more. Its fraction of a unit is carried in
+	// ReserveRemainder, so accrual frequency does not change it.
+	reserve, rem := m.reserveFor(fees)
+	m.ReserveRemainder = rem
+	if reserve.IsZero() {
+		return
+	}
 	reserveShares := wmath.ToSharesDown(reserve, wmath.Sub(m.TotalSupplyAssets, reserve), m.TotalSupplyShares)
 	if reserveShares.IsZero() {
+		// Only if one share were worth more than the reserve, far beyond any
+		// real market; keep the reserve for a later accrual, not drop it.
+		m.ReserveRemainder = wmath.Add(rem, wmath.MulDivDown(reserve, wmath.Wad(), wmath.U(1)))
 		return
 	}
 	p := m.pos(m.FeeRecipient, true)
 	p.SupplyShares = wmath.Add(p.SupplyShares, reserveShares)
 	m.TotalSupplyShares = wmath.Add(m.TotalSupplyShares, reserveShares)
+}
+
+// reserveFor returns the whole units of fees due to the reserve, plus the new
+// WAD-scaled remainder to carry forward.
+func (m *Market) reserveFor(fees *u256.Uint) (*u256.Uint, *u256.Uint) {
+	scaled := wmath.Add(wmath.MulDivDown(fees, wmath.U(m.Params.ReserveFactor), wmath.U(1)), m.reserveRemainder())
+	return new(u256.Uint).Div(scaled, wmath.Wad()), new(u256.Uint).Mod(scaled, wmath.Wad())
+}
+
+// reserveRemainder tolerates markets created before the field existed.
+func (m *Market) reserveRemainder() *u256.Uint {
+	if m.ReserveRemainder == nil {
+		return u256.Zero()
+	}
+	return m.ReserveRemainder
 }
 
 // feesFor returns the whole units of fees owed for dt seconds at the
@@ -332,19 +381,24 @@ func (m *Market) Withdraw(now int64, owner address, assets int64) int64 {
 // `amount` of the collateral token into the market.
 func (m *Market) SupplyCollateral(onBehalf address, amount int64) {
 	// Frozen stops new exposure, but a borrower may always add collateral to
-	// defend an existing loan, since liquidations continue while frozen.
-	// Allowed while paused for the same reason.
-	if m.Frozen {
-		if p := m.pos(onBehalf, false); p == nil || p.BorrowShares.IsZero() {
-			panic(ErrFrozen)
-		}
+	// defend an existing loan, since liquidations continue while frozen;
+	// allowed while paused for the same reason. A borrower may also go past
+	// the collateral cap, which an idle deposit could otherwise fill just
+	// before a fall (fifth pass V11). Borrow refuses while the total is over
+	// the cap, so the cap still bounds what can be borrowed.
+	p := m.pos(onBehalf, false)
+	defending := p != nil && !p.BorrowShares.IsZero()
+	if m.Frozen && !defending {
+		panic(ErrFrozen)
 	}
 	a := positive(amount)
 	newTotal := wmath.Add(m.TotalCollateral, a)
-	if newTotal.GtUint64(uint64(m.Params.CollateralCap)) {
+	if !defending && newTotal.GtUint64(uint64(m.Params.CollateralCap)) {
 		panic(ErrCollateralCap)
 	}
-	p := m.pos(onBehalf, true)
+	if p == nil {
+		p = m.pos(onBehalf, true)
+	}
 	m.TotalCollateral = newTotal
 	p.Collateral = wmath.Add(p.Collateral, a)
 }
@@ -381,6 +435,11 @@ func (m *Market) Borrow(now int64, borrower address, assets int64, price *u256.U
 	if p == nil || p.Collateral.IsZero() {
 		panic(ErrUnhealthy)
 	}
+	// Defensive top-ups may take the collateral total past its cap; no new
+	// debt until it is back under (fifth pass V11).
+	if m.TotalCollateral.GtUint64(uint64(m.Params.CollateralCap)) {
+		panic(ErrCollateralCap)
+	}
 	shares := wmath.ToSharesUp(a, m.TotalBorrowAssets, m.TotalBorrowShares)
 	newAssets := wmath.Add(m.TotalBorrowAssets, a)
 	newShares := wmath.Add(m.TotalBorrowShares, shares)
@@ -391,6 +450,9 @@ func (m *Market) Borrow(now int64, borrower address, assets int64, price *u256.U
 		panic(ErrLiquidity)
 	}
 	after := Position{SupplyShares: p.SupplyShares, BorrowShares: wmath.Add(p.BorrowShares, shares), Collateral: p.Collateral}
+	if wmath.ToAssetsUp(after.BorrowShares, newAssets, newShares).LtUint64(uint64(m.Params.MinDebt)) {
+		panic(ErrMinDebt)
+	}
 	if !m.debtWithin(&after, price, m.Params.MaxLTV, newAssets, newShares) {
 		panic(ErrUnhealthy)
 	}
@@ -418,12 +480,60 @@ func (m *Market) Repay(now int64, onBehalf address, assets int64) int64 {
 		if shares.IsZero() {
 			panic(ErrZeroShares)
 		}
+		// A partial repayment may not leave a loan too small to be worth
+		// liquidating (fifth pass V28). Repaying in full is always allowed.
+		left := wmath.ToAssetsUp(wmath.Sub(p.BorrowShares, shares), m.TotalBorrowAssets, m.TotalBorrowShares)
+		if left.LtUint64(uint64(m.Params.MinDebt)) {
+			panic(ErrMinDebt)
+		}
 	}
-	p.BorrowShares = wmath.Sub(p.BorrowShares, shares)
-	m.TotalBorrowShares = wmath.Sub(m.TotalBorrowShares, shares)
-	m.TotalBorrowAssets = zeroFloorSub(m.TotalBorrowAssets, a)
+	m.burnDebt(p, shares, a)
+	m.settle()
 	m.prune(onBehalf, p)
 	return toInt64(a)
+}
+
+// burnDebt takes shares off p's debt. TotalBorrowAssets drops by the value
+// of the shares rounded DOWN, never more, so rounding can only raise what
+// each remaining share is worth. Taking out the rounded-up amount, as before,
+// let a market's only borrower repeat tiny borrows and full repayments until
+// shares per asset grew so large that every later position overflowed and
+// could never be repaid, withdrawn or liquidated (fifth pass V1). paid is
+// what the payer hands in for the shares; whatever it exceeds their value by
+// is credited to suppliers. Returns the value taken out.
+func (m *Market) burnDebt(p *Position, shares, paid *u256.Uint) *u256.Uint {
+	value := wmath.ToAssetsDown(shares, m.TotalBorrowAssets, m.TotalBorrowShares)
+	p.BorrowShares = wmath.Sub(p.BorrowShares, shares)
+	m.TotalBorrowShares = wmath.Sub(m.TotalBorrowShares, shares)
+	m.TotalBorrowAssets = wmath.Sub(m.TotalBorrowAssets, value)
+	if paid.Gt(value) {
+		m.TotalSupplyAssets = wmath.Add(m.TotalSupplyAssets, wmath.Sub(paid, value))
+	}
+	return value
+}
+
+// writeOff cancels shares of p's debt that will never be paid. Their value,
+// rounded down as in burnDebt, comes off both totals: suppliers bear the
+// loss. Returns the amount written off.
+func (m *Market) writeOff(p *Position, shares *u256.Uint) *u256.Uint {
+	value := m.burnDebt(p, shares, u256.Zero())
+	m.TotalSupplyAssets = zeroFloorSub(m.TotalSupplyAssets, value)
+	return value
+}
+
+// settle clears the borrow side once no debt shares remain. Burns round
+// down, so a few units can stay in TotalBorrowAssets that nobody owes (they
+// sit behind the virtual shares); left there they would earn phantom fees
+// and hold back liquidity. They come off both totals, so the cash suppliers
+// can withdraw does not change. Returns the amount cleared.
+func (m *Market) settle() *u256.Uint {
+	if !m.TotalBorrowShares.IsZero() || m.TotalBorrowAssets.IsZero() {
+		return u256.Zero()
+	}
+	left := m.TotalBorrowAssets
+	m.TotalBorrowAssets = u256.Zero()
+	m.TotalSupplyAssets = zeroFloorSub(m.TotalSupplyAssets, left)
+	return left
 }
 
 // ---- liquidation ----
@@ -437,9 +547,9 @@ type LiquidationResult struct {
 
 // Liquidate lets anyone repay up to `assets` of an unhealthy borrower's debt
 // and receive collateral worth the repayment plus LiquidationBonus. Repaid is
-// never more than `assets`. If the
-// borrower's collateral runs out while debt remains, that debt is bad: it is
-// written off against suppliers so the market's books stay truthful.
+// never more than `assets`. Whatever debt the collateral left behind cannot
+// cover, net of the bonus, is bad: it is written off against suppliers in the
+// same call, so the market's books stay truthful.
 func (m *Market) Liquidate(now int64, borrower address, assets int64, price *u256.Uint) LiquidationResult {
 	m.mustNotPaused()
 	a := positive(assets)
@@ -503,21 +613,31 @@ func (m *Market) Liquidate(now int64, borrower address, assets int64, price *u25
 		panic(ErrZeroShares)
 	}
 
-	p.BorrowShares = wmath.Sub(p.BorrowShares, shares)
-	m.TotalBorrowShares = wmath.Sub(m.TotalBorrowShares, shares)
-	m.TotalBorrowAssets = zeroFloorSub(m.TotalBorrowAssets, repaid)
+	m.burnDebt(p, shares, repaid)
 	p.Collateral = wmath.Sub(p.Collateral, seized)
 	m.TotalCollateral = wmath.Sub(m.TotalCollateral, seized)
 
 	res := LiquidationResult{Repaid: toInt64(repaid), Seized: toInt64(seized)}
-	if p.Collateral.IsZero() && !p.BorrowShares.IsZero() {
-		bad := wmath.Min(wmath.ToAssetsUp(p.BorrowShares, m.TotalBorrowAssets, m.TotalBorrowShares), m.TotalBorrowAssets)
-		m.TotalBorrowAssets = wmath.Sub(m.TotalBorrowAssets, bad)
-		m.TotalSupplyAssets = zeroFloorSub(m.TotalSupplyAssets, bad)
-		m.TotalBorrowShares = wmath.Sub(m.TotalBorrowShares, p.BorrowShares)
-		p.BorrowShares = u256.Zero()
-		res.BadDebt = toInt64(bad)
+	// Debt that the remaining collateral can no longer cover, even sold whole
+	// at the liquidation discount, is bad debt now and is written off at once.
+	// Waiting for the last unit of collateral let a liquidator who also
+	// supplies leave dust, withdraw at par and move the loss onto the other
+	// suppliers (fifth pass V7). Liquidating at the bonus leaves this
+	// shortfall unchanged, so it is exactly the loss a full liquidation at
+	// this price would realise. With no collateral left, all of it is bad.
+	bad := u256.Zero()
+	if !p.BorrowShares.IsZero() {
+		debt := wmath.ToAssetsUp(p.BorrowShares, m.TotalBorrowAssets, m.TotalBorrowShares)
+		cover := wmath.WDivDown(m.collateralValue(p, price), bonus)
+		if debt.Gt(cover) {
+			burn := p.BorrowShares.Clone()
+			if !cover.IsZero() {
+				burn = wmath.Min(wmath.ToSharesUp(wmath.Sub(debt, cover), m.TotalBorrowAssets, m.TotalBorrowShares), burn)
+			}
+			bad = m.writeOff(p, burn)
+		}
 	}
+	res.BadDebt = toInt64(wmath.Add(bad, m.settle()))
 	m.prune(borrower, p)
 	return res
 }
@@ -554,7 +674,7 @@ func (m *Market) SupplyBalanceAt(now int64, owner address) *u256.Uint {
 	supplied, _ := m.TotalsAt(now)
 	shares := m.TotalSupplyShares
 	if fees := wmath.Sub(supplied, m.TotalSupplyAssets); !fees.IsZero() && m.Params.ReserveFactor > 0 {
-		reserve := wmath.WMulDown(fees, wmath.U(m.Params.ReserveFactor))
+		reserve, _ := m.reserveFor(fees)
 		reserveShares := wmath.ToSharesDown(reserve, wmath.Sub(supplied, reserve), m.TotalSupplyShares)
 		shares = wmath.Add(shares, reserveShares)
 		if owner == m.FeeRecipient {

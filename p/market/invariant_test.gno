@@ -53,6 +53,14 @@ func checkInvariants(t *testing.T, step int, m *Market, l *ledger, _ *u256.Uint)
 	if !sumBorrow.Eq(m.TotalBorrowShares) {
 		t.Fatalf("step %d: borrow shares %s != total %s", step, sumBorrow.Dec(), m.TotalBorrowShares.Dec())
 	}
+	// Shares per borrowed unit never pass twice the starting ratio (fifth
+	// pass V1), and no debt is left owed once no debt shares remain.
+	if !sharesPerAssetBounded(m) {
+		t.Fatalf("step %d: borrow shares %s against assets %s", step, m.TotalBorrowShares.Dec(), m.TotalBorrowAssets.Dec())
+	}
+	if m.TotalBorrowShares.IsZero() && !m.TotalBorrowAssets.IsZero() {
+		t.Fatalf("step %d: %s owed with no debt shares", step, m.TotalBorrowAssets.Dec())
+	}
 	if !sumCollat.Eq(m.TotalCollateral) || !sumCollat.Eq(l.collatCash) {
 		t.Fatalf("step %d: collateral books %s / total %s / cash %s", step,
 			sumCollat.Dec(), m.TotalCollateral.Dec(), l.collatCash.Dec())

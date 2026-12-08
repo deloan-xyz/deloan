@@ -56,7 +56,7 @@ func createMarket(cur realm, t *testing.T) uint64 {
 	aid := QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 1800, 200, "0",
 		60*pct, 70*pct, 8*pct, 50*pct, 10*pct,
 		1_000_000_000, 1_000_000_000, 1_000_000_000,
-		2*pct, 5*pct, 75*pct, 80*pct, treasury)
+		0, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
 	aborts(t, "timelock", func() { Execute(cross(cur), aid) })
 	testing.SkipHeights(LaunchDelay/5 + 1)
 	testing.SetRealm(testing.NewUserRealm(admin))
@@ -209,7 +209,7 @@ func TestGuardianAndTimelock(cur realm, t *testing.T) {
 	aid = QueueSetParams(cross(cur), id,
 		50*pct, 70*pct, 8*pct, 50*pct, 10*pct,
 		1_000_000_000, 1_000_000_000, 1_000_000_000,
-		2*pct, 5*pct, 75*pct, 80*pct)
+		0, 2*pct, 5*pct, 75*pct, 80*pct)
 	testing.SkipHeights((LaunchDelay+GracePeriod)/5 + 2)
 	testing.SetRealm(testing.NewUserRealm(admin))
 	aborts(t, "expired", func() { Execute(cross(cur), aid) })
@@ -219,7 +219,7 @@ func TestGuardianAndTimelock(cur realm, t *testing.T) {
 		QueueSetParams(cross(cur), id,
 			80*pct, 70*pct, 8*pct, 50*pct, 10*pct,
 			1_000_000_000, 1_000_000_000, 1_000_000_000,
-			2*pct, 5*pct, 75*pct, 80*pct)
+			0, 2*pct, 5*pct, 75*pct, 80*pct)
 	})
 
 	// Ownership moves only when the new owner accepts.
@@ -245,15 +245,15 @@ func TestMarketCreationValidation(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(Owner()))
 	aborts(t, "pool must pair", func() {
 		QueueCreateMarket(cross(cur), LOAN, COLL, "gno.land/r/x.A:gno.land/r/x.B:3000", 1800, 200, "0",
-			60*pct, 70*pct, 8*pct, 50*pct, 10*pct, 1, 1, 1, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
+			60*pct, 70*pct, 8*pct, 50*pct, 10*pct, 1, 1, 1, 0, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
 	})
 	aborts(t, "window", func() {
 		QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 60, 200, "0",
-			60*pct, 70*pct, 8*pct, 50*pct, 10*pct, 1, 1, 1, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
+			60*pct, 70*pct, 8*pct, 50*pct, 10*pct, 1, 1, 1, 0, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
 	})
 	aborts(t, "bonus", func() {
 		QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 1800, 200, "0",
-			60*pct, 95*pct, 10*pct, 50*pct, 10*pct, 1, 1, 1, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
+			60*pct, 95*pct, 10*pct, 50*pct, 10*pct, 1, 1, 1, 0, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
 	})
 }
 

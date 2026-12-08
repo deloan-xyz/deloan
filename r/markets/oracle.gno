@@ -16,16 +16,20 @@ import (
 //
 //   - Prices come only from the GnoSwap pool TWAP over Window seconds. The
 //     spot tick is never used as a price, because one swap can move it.
-//   - Borrowing and withdrawing collateral additionally require the spot tick
-//     to sit within MaxDeviation ticks of the TWAP. When the market is moving
-//     fast the TWAP lags; refusing new risk until they agree stops anyone
-//     borrowing against a stale, too-high collateral price.
+//   - Borrowing, and withdrawing collateral while a loan is open, also
+//     require the spot tick to sit within MaxDeviation ticks of the TWAP.
+//     When the market is moving fast the TWAP lags; refusing new risk until
+//     they agree stops casual borrowing against a stale, too-high collateral
+//     price. The comparison happens once, inside the caller's transaction,
+//     so a borrower who moves the spot for that moment passes it (accepted;
+//     docs/ORACLE.md, Known limits).
 //   - Liquidation uses the TWAP alone, so a spot spike cannot be used to
 //     liquidate healthy borrowers, and a volatile market can still be cleared.
 //   - If the TWAP cannot be read (the pool lacks observation history for the
 //     window, or the path is gone), everything that depends on price stops:
-//     no borrows, no collateral withdrawals, no liquidations. Supply,
-//     withdraw of supplied assets, repay and adding collateral keep working.
+//     no borrows, no collateral withdrawals by borrowers, no liquidations.
+//     Supply, withdraw of supplied assets, repay, adding collateral and
+//     withdrawing collateral with no loan open keep working.
 //   - A price that rounds to zero is invalid.
 //   - While GnoSwap has halted its pools or its router, the price counts as
 //     unavailable. A halted pool still answers Observe, but with a frozen
@@ -127,6 +131,9 @@ func (c *OracleConfig) setTolerances(window uint32, maxDeviation int32, minLiqui
 	c.Window, c.MaxDeviation, c.MinLiquidity = window, maxDeviation, minLiq
 	c.Impl = pool.GetImplementationPackagePath() // (re)approval re-pins
 }
+
+// liveImpl is the GnoSwap pool implementation path in force right now.
+func liveImpl() string { return pool.GetImplementationPackagePath() }
 
 // Quote is one oracle reading.
 type Quote struct {

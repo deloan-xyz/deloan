@@ -8,7 +8,6 @@ import (
 	u256 "gno.land/p/onbloc/uint256/v0"
 
 	"gno.land/p/deloan/feerate"
-	"gno.land/p/deloan/market"
 	"gno.land/p/deloan/wmath"
 	"gno.land/r/nt/grc20reg/v0"
 )
@@ -18,6 +17,9 @@ import (
 
 // MarketCount returns the number of markets.
 func MarketCount() int { return marketsByID.Size() }
+
+// MinDebt returns a market's minimum debt in loan base units (0 = none).
+func MinDebt(marketID uint64) int64 { return mustGet(marketID).M.Params.MinDebt }
 
 // OraclePool returns the pool a market prices from.
 func OraclePool(marketID uint64) string { return mustGet(marketID).Oracle.PoolPath }
@@ -56,20 +58,6 @@ func IsLiquidatable(marketID uint64, account address) bool {
 	}
 	q := e.Oracle.read()
 	return q.Err == nil && e.M.IsLiquidatableAt(t, account, q.Price)
-}
-
-// Borrowers lists up to `limit` accounts with debt whose address sorts after
-// `after` ("" to start), comma-separated. Pass the last address returned as
-// the next `after`; an empty result means the end. For liquidation bots.
-func Borrowers(marketID uint64, after string, limit int) string {
-	var out []string
-	mustGet(marketID).M.IteratePositionsAfter(after, func(a address, p market.Position) bool {
-		if !p.BorrowShares.IsZero() {
-			out = append(out, a.String())
-		}
-		return len(out) >= limit
-	})
-	return strings.Join(out, ",")
 }
 
 // ---- Render ----
@@ -136,6 +124,7 @@ func renderMarket(id uint64) string {
 	row("Supply cap", amount(wmath.U(uint64(p.SupplyCap)), e.LoanToken))
 	row("Borrow cap", amount(wmath.U(uint64(p.BorrowCap)), e.LoanToken))
 	row("Collateral cap", amount(wmath.U(uint64(p.CollateralCap)), e.CollateralToken))
+	row("Minimum debt", amount(wmath.U(uint64(p.MinDebt)), e.LoanToken))
 	row("Rate curve", pctOf(wmath.U(p.Rate.Base))+" base, +"+pctOf(wmath.U(p.Rate.Slope1))+
 		" to a "+pctOf(wmath.U(p.Rate.Kink))+" kink, then +"+pctOf(wmath.U(p.Rate.Slope2)))
 	row("Oracle pool", "`"+e.Oracle.PoolPath+"`")
@@ -226,13 +215,17 @@ func decimals(tok string) int {
 }
 
 func status(e *entry) string {
-	switch {
-	case e.M.Paused:
+	if e.M.Paused {
 		return "paused"
-	case e.M.Frozen:
-		return "frozen"
 	}
-	return "active"
+	s := "active"
+	if e.M.Frozen {
+		s = "frozen"
+	}
+	if now() < e.LiquidationsFrom {
+		s += "; withdrawals and liquidations reopen " + utc(e.LiquidationsFrom)
+	}
+	return s
 }
 
 func oracleStatus(e *entry) string {

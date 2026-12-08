@@ -37,12 +37,30 @@ type entry struct {
 	CollateralCash int64
 
 	// LiquidationsFrom holds liquidations off until this time after an
-	// unpause (LiquidationGrace), so borrowers get to act first.
+	// unpause (at most LiquidationGrace), so borrowers get to act first.
+	// Withdrawals of supplied tokens wait with them: suppliers watching the
+	// chain could otherwise leave with the liquidity while the positions that
+	// could cost them cannot be liquidated (fourth pass D1).
 	LiquidationsFrom int64
+
+	// PausedAt is when the current or latest pause began, UnpausedAt when
+	// the latest pause ended. The grace after an unpause lasts no longer
+	// than the pause did, and a risk change queued before an unpause waits
+	// one full delay after it, so users can always leave first.
+	PausedAt   int64
+	UnpausedAt int64
 }
 
 // liquidationsOpen reports whether liquidations may run in e at time t.
 func (e *entry) liquidationsOpen(t int64) bool { return !e.M.Paused && t >= e.LiquidationsFrom }
+
+// pause pauses e, recording when the pause began (once, if already paused).
+func (e *entry) pause(t int64) {
+	if !e.M.Paused {
+		e.PausedAt = t
+	}
+	e.M.Paused = true
+}
 
 var (
 	marketsByID        = avl.NewTree() // padded id -> *entry
@@ -99,9 +117,13 @@ func Supply(cur realm, marketID uint64, amount int64) {
 }
 
 // Withdraw redeems up to `amount` of the caller's supplied loan tokens.
-// Pass a very large amount to withdraw everything available to you.
+// Pass a very large amount to withdraw everything available to you. After an
+// unpause, withdrawals reopen together with liquidations (fourth pass D1).
 func Withdraw(cur realm, marketID uint64, amount int64) {
 	e := mustGet(marketID)
+	if !e.M.Paused && now() < e.LiquidationsFrom {
+		panic(errWithdrawGrace)
+	}
 	caller := cur.Previous().Address()
 	out := e.M.Withdraw(now(), caller, amount)
 	if out > 0 {

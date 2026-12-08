@@ -29,7 +29,7 @@ func rvMarket(cur realm, t *testing.T, loan, coll string) uint64 {
 	aid := QueueCreateMarket(cross(cur), loan, coll, POOL, 1800, 200, "0",
 		60*pct, 70*pct, 8*pct, 50*pct, 10*pct,
 		1_000_000_000, 1_000_000_000, 1_000_000_000,
-		2*pct, 5*pct, 75*pct, 80*pct, treasury)
+		0, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
 	testing.SkipHeights(Delay()/5 + 1)
 	testing.SetRealm(testing.NewUserRealm(Owner()))
 	return Execute(cross(cur), aid)
@@ -200,14 +200,16 @@ func TestReviewBorrowersCursor(cur realm, t *testing.T) {
 	}
 	var got []string
 	after := ""
-	for {
-		page := Borrowers(id, after, 2)
-		if page == "" {
+	for pages := 0; ; pages++ {
+		if pages > 10 {
+			t.Fatal("paging does not end")
+		}
+		items, next := pageOf(BorrowersJSON(id, after, 2))
+		got = append(got, items...)
+		if next == "" {
 			break
 		}
-		batch := strings.Split(page, ",")
-		got = append(got, batch...)
-		after = batch[len(batch)-1]
+		after = next
 	}
 	if len(got) != 5 {
 		t.Fatalf("paged %d borrowers, want 5: %v", len(got), got)
@@ -243,4 +245,17 @@ func TestReviewOracleMigration(cur realm, t *testing.T) {
 	if got := mustGet(id).Oracle.PoolPath; got != newPool {
 		t.Fatalf("pool not migrated: %s", got)
 	}
+}
+
+// pageOf reads a {"items":[...],"next":"..."} page whose items are strings.
+func pageOf(js string) (items []string, next string) {
+	i := strings.Index(js, `"items":[`) + len(`"items":[`)
+	j := i + strings.Index(js[i:], "]")
+	for _, it := range strings.Split(js[i:j], ",") {
+		if it = strings.Trim(it, `"`); it != "" {
+			items = append(items, it)
+		}
+	}
+	k := strings.Index(js, `"next":"`) + len(`"next":"`)
+	return items, js[k : k+strings.Index(js[k:], `"`)]
 }

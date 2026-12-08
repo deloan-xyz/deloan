@@ -1,6 +1,7 @@
 // Package tgns is a TESTNET-ONLY token standing in for GNS on chains where
-// GnoSwap is not deployed. Anyone can draw from the faucet, at most once an
-// hour per address. It has no value. Never deploy on mainnet.
+// GnoSwap is not deployed. User accounts can draw from the faucet once a day
+// each, up to FaucetDailyCap draws a day in all. It has no value. Never
+// deploy on mainnet.
 package tgns
 
 import (
@@ -12,14 +13,17 @@ import (
 )
 
 const (
-	FaucetAmount   int64 = 10_000_000_000 // 10,000 TGNS (6 decimals)
-	FaucetCooldown int64 = 3600
+	FaucetAmount   int64 = 500_000_000 // 500 TGNS (6 decimals)
+	FaucetCooldown int64 = 86400       // one draw per address per 24 hours
+	FaucetDailyCap int64 = 100         // draws per UTC day, all addresses together
 )
 
 var (
 	Token  *grc20.Token
 	ledger *grc20.PrivateLedger
 	last   = avl.NewTree() // address -> last faucet time
+	day    int64           // the UTC day (days since 1970) draws counts
+	draws  int64           // draws paid on that day
 )
 
 func init(cur realm) {
@@ -27,17 +31,47 @@ func init(cur realm) {
 	grc20reg.Register(cross(cur), Token, "")
 }
 
-// Faucet sends FaucetAmount to the caller, once per FaucetCooldown.
+// Faucet sends FaucetAmount to the caller. Only user accounts can draw (a
+// realm could otherwise draw for many addresses in one transaction), each at
+// most once per FaucetCooldown, and the faucet pays at most FaucetDailyCap
+// draws per UTC day in all.
 func Faucet(cur realm) {
-	caller := cur.Previous().Address()
-	now := time.Now().Unix()
-	if v := last.Get(caller.String()); v != nil && now-v.(int64) < FaucetCooldown {
-		panic("tgns: faucet used less than an hour ago")
+	prev := cur.Previous()
+	if !prev.IsUser() {
+		panic("tgns: only user accounts can draw from the faucet")
 	}
+	caller := prev.Address()
+	now := time.Now().Unix()
+	if now < NextDraw(caller) {
+		panic("tgns: one draw per address per 24 hours")
+	}
+	if DrawsLeftToday() <= 0 {
+		panic("tgns: the faucet has paid all its draws for today; more at 00:00 UTC")
+	}
+	if d := now / 86400; d != day {
+		day, draws = d, 0
+	}
+	draws++
 	last.Set(caller.String(), now)
 	if err := ledger.Mint(caller, FaucetAmount); err != nil {
 		panic(err)
 	}
+}
+
+// NextDraw is the time from which a may draw again (0 if it never drew).
+func NextDraw(a address) int64 {
+	if v := last.Get(a.String()); v != nil {
+		return v.(int64) + FaucetCooldown
+	}
+	return 0
+}
+
+// DrawsLeftToday is how many more draws the faucet pays before 00:00 UTC.
+func DrawsLeftToday() int64 {
+	if time.Now().Unix()/86400 != day {
+		return FaucetDailyCap
+	}
+	return FaucetDailyCap - draws
 }
 
 func BalanceOf(owner address) int64          { return Token.BalanceOf(owner) }

@@ -228,9 +228,20 @@ type params struct {
 
 func (p params) check() {
 	if r := markets.CheckParams(p.MaxLTV, p.LLTV, p.Bonus, p.CloseFactor, p.ReserveFactor,
-		p.SupplyCap, p.BorrowCap, p.CollateralCap, p.RateBase, p.RateSlope1, p.RateSlope2, p.RateKink); r != "" {
+		p.SupplyCap, p.BorrowCap, p.CollateralCap, 0, p.RateBase, p.RateSlope1, p.RateSlope2, p.RateKink); r != "" {
 		panic(errors.New(r))
 	}
+}
+
+// keptMinDebt is a market's minimum debt, which proposals do not set yet: a
+// parameter change keeps it (capped at the new borrow cap) and a listing
+// starts without one. To be settled with the governance fixes.
+func keptMinDebt(marketID uint64, borrowCap int64) int64 {
+	md := markets.MinDebt(marketID)
+	if md > borrowCap {
+		md = borrowCap
+	}
+	return md
 }
 
 func canPropose(a address) bool {
@@ -570,11 +581,12 @@ func Execute(cur realm, id uint64) string {
 	case "params":
 		p.Result = queued(markets.QueueSetParams(cross(cur), p.MarketID,
 			pr.MaxLTV, pr.LLTV, pr.Bonus, pr.CloseFactor, pr.ReserveFactor,
-			pr.SupplyCap, pr.BorrowCap, pr.CollateralCap, pr.RateBase, pr.RateSlope1, pr.RateSlope2, pr.RateKink))
+			pr.SupplyCap, pr.BorrowCap, pr.CollateralCap, keptMinDebt(p.MarketID, pr.BorrowCap),
+			pr.RateBase, pr.RateSlope1, pr.RateSlope2, pr.RateKink))
 	case "list":
 		p.Result = queued(markets.QueueCreateMarket(cross(cur), p.LoanToken, p.CollToken, p.PoolPath, p.Window, p.MaxDeviation, p.MinLiquidity,
 			pr.MaxLTV, pr.LLTV, pr.Bonus, pr.CloseFactor, pr.ReserveFactor,
-			pr.SupplyCap, pr.BorrowCap, pr.CollateralCap, pr.RateBase, pr.RateSlope1, pr.RateSlope2, pr.RateKink, p.Addr))
+			pr.SupplyCap, pr.BorrowCap, pr.CollateralCap, 0, pr.RateBase, pr.RateSlope1, pr.RateSlope2, pr.RateKink, p.Addr))
 	case "oracle":
 		p.Result = queued(markets.QueueSetOracle(cross(cur), p.MarketID, p.PoolPath, p.Window, p.MaxDeviation, p.MinLiquidity))
 	case "fee":

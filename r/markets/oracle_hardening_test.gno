@@ -24,7 +24,7 @@ func ohMarket(cur realm, t *testing.T, floor string) uint64 {
 	aid := QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 1800, 200, floor,
 		60*pct, 70*pct, 8*pct, 50*pct, 10*pct,
 		1_000_000_000, 1_000_000_000, 1_000_000_000,
-		2*pct, 5*pct, 75*pct, 80*pct, treasury)
+		0, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
 	testing.SkipHeights(Delay()/5 + 1)
 	testing.SetRealm(testing.NewUserRealm(Owner()))
 	return Execute(cross(cur), aid)
@@ -44,7 +44,7 @@ func TestOracleRejectsBadLiquidityFloor(cur realm, t *testing.T) {
 			QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 1800, 200, bad,
 				60*pct, 70*pct, 8*pct, 50*pct, 10*pct,
 				1_000_000_000, 1_000_000_000, 1_000_000_000,
-				2*pct, 5*pct, 75*pct, 80*pct, treasury)
+				0, 2*pct, 5*pct, 75*pct, 80*pct, treasury)
 		})
 		if r := CheckOracle(POOL, LOAN, COLL, 1800, 200, bad); !strings.Contains(r, "invalid minimum pool liquidity") {
 			t.Fatalf("CheckOracle(%q) = %q", bad, r)

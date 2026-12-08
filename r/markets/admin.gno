@@ -42,8 +42,10 @@ const (
 	// vote can never push a crowd of healthy borrowers into liquidation at
 	// once; a larger cut takes several changes, each behind the timelock.
 	MaxLLTVDrop uint64 = 50_000_000_000_000_000 // 5 percentage points
-	// LiquidationGrace is how long liquidations wait after a market is
-	// unpaused, so borrowers can repay or add collateral first.
+	// LiquidationGrace is the longest liquidations wait after a market is
+	// unpaused (the wait is as long as the pause lasted, up to this), so
+	// borrowers can repay or add collateral first. Withdrawals of supplied
+	// tokens wait with them, so the two sides reopen together (fourth pass D1).
 	LiquidationGrace int64 = 3600
 )
 
@@ -59,8 +61,11 @@ var (
 	errNoVeto           = errors.New("markets: the guardian cannot cancel a guardian or owner change")
 	errBounds           = errors.New("markets: parameters outside the hard limits (LLTV <= 80%, bonus 2% to 15%)")
 	errLLTVDrop         = errors.New("markets: LLTV may drop at most 5 points per change")
-	errLiquidationGrace = errors.New("markets: liquidations resume one hour after an unpause")
+	errLiquidationGrace = errors.New("markets: liquidations wait after an unpause as long as the pause lasted, at most one hour")
+	errWithdrawGrace    = errors.New("markets: after an unpause, withdrawals wait with liquidations as long as the pause lasted, at most one hour")
 	errNotPaused        = errors.New("markets: market is not paused")
+	errLeaveFirst       = errors.New("markets: users must have one full delay with withdrawals open before this change applies; the market is paused or its withdrawals reopened too recently")
+	errImplChanged      = errors.New("markets: the GnoSwap pool implementation changed after this action was queued; queue it again")
 )
 
 var (
@@ -88,6 +93,7 @@ const (
 type action struct {
 	ID       uint64
 	Kind     actionKind
+	Queued   int64 // when it was queued
 	ETA      int64
 	MarketID uint64
 
@@ -99,6 +105,10 @@ type action struct {
 	Window       uint32
 	MaxDeviation int32
 	MinLiquidity string
+	// CreateMarket, SetOracle: the GnoSwap pool implementation live when the
+	// action was queued, the one users could review during the delay.
+	// Execute refuses if another is live by then (fifth pass V10).
+	Impl string
 	// SetFeeRecipient, SetGuardian, TransferOwnership, CreateMarket (fee recipient)
 	Addr address
 	// SetDelay
@@ -123,13 +133,13 @@ func assertGuardian(cur realm) {
 }
 
 func buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
-	supplyCap, borrowCap, collateralCap int64,
+	supplyCap, borrowCap, collateralCap, minDebt int64,
 	rateBase, rateSlope1, rateSlope2, rateKink uint64,
 ) market.Params {
 	p := market.Params{
 		MaxLTV: maxLTV, LLTV: lltv, LiquidationBonus: bonus,
 		CloseFactor: closeFactor, ReserveFactor: reserveFactor,
-		SupplyCap: supplyCap, BorrowCap: borrowCap, CollateralCap: collateralCap,
+		SupplyCap: supplyCap, BorrowCap: borrowCap, CollateralCap: collateralCap, MinDebt: minDebt,
 		Rate: feerate.Kinked{Base: rateBase, Slope1: rateSlope1, Slope2: rateSlope2, Kink: rateKink},
 	}
 	if err := p.Validate(); err != nil {
@@ -180,7 +190,7 @@ func CheckOracle(poolPath, loanToken, collateralToken string, window uint32, max
 // CheckParams reports whether a parameter set would be accepted for a new
 // market ("" if so, otherwise the reason). For governance front ends.
 func CheckParams(maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
-	supplyCap, borrowCap, collateralCap int64,
+	supplyCap, borrowCap, collateralCap, minDebt int64,
 	rateBase, rateSlope1, rateSlope2, rateKink uint64,
 ) (reason string) {
 	defer func() {
@@ -192,7 +202,7 @@ func CheckParams(maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 			}
 		}
 	}()
-	buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor, supplyCap, borrowCap, collateralCap,
+	buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor, supplyCap, borrowCap, collateralCap, minDebt,
 		rateBase, rateSlope1, rateSlope2, rateKink)
 	return ""
 }
@@ -200,7 +210,8 @@ func CheckParams(maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
 func enqueue(a *action) uint64 {
 	a.ID = nextActionID
 	nextActionID++
-	a.ETA = now() + delay
+	a.Queued = now()
+	a.ETA = a.Queued + delay
 	queue.Set(key(a.ID), a)
 	chain.Emit("Queued", "id", key(a.ID), "kind", string(a.Kind), "eta", fmtInt(a.ETA), "summary", a.Summary)
 	return a.ID
@@ -228,12 +239,14 @@ func Unfreeze(cur realm, marketID uint64) {
 // collateral stay open. Fees keep accruing.
 func Pause(cur realm, marketID uint64) {
 	assertGuardian(cur)
-	mustGet(marketID).M.Paused = true
+	mustGet(marketID).pause(now())
 	chain.Emit("Pause", "market", key(marketID), "paused", "true")
 }
 
 // Unpause reverses Pause. Owner only, and instant: a pause blocks
 // withdrawals, so making users wait out the timelock would hurt them.
+// Withdrawals and liquidations then reopen together after the grace, which
+// lasts as long as the pause did, at most LiquidationGrace (fourth pass D1).
 func Unpause(cur realm, marketID uint64) {
 	assertOwner(cur)
 	e := mustGet(marketID)
@@ -242,16 +255,26 @@ func Unpause(cur realm, marketID uint64) {
 		// off for ever on a market that looks active (review 2026-10-05).
 		panic(errNotPaused)
 	}
+	t := now()
+	// The grace lasts as long as the pause did, up to LiquidationGrace: a
+	// Pause and Unpause in one transaction no longer buys an hour without
+	// liquidations each time (fifth pass V26).
+	grace := t - e.PausedAt
+	if grace > LiquidationGrace {
+		grace = LiquidationGrace
+	}
 	e.M.Paused = false
-	e.LiquidationsFrom = now() + LiquidationGrace
+	e.UnpausedAt = t
+	e.LiquidationsFrom = t + grace
 	chain.Emit("Pause", "market", key(marketID), "paused", "false", "liquidations_from", fmtInt(e.LiquidationsFrom))
 }
 
 // PauseAll pauses every market in one call.
 func PauseAll(cur realm) {
 	assertGuardian(cur)
+	t := now()
 	marketsByID.Iterate("", "", func(k string, v any) bool {
-		v.(*entry).M.Paused = true
+		v.(*entry).pause(t)
 		chain.Emit("Pause", "market", k, "paused", "true")
 		return false
 	})
@@ -275,8 +298,21 @@ func Cancel(cur realm, actionID uint64) {
 
 // RevokeGuardian instantly makes the owner the guardian. It only removes
 // power, so it needs no timelock; it is the remedy for a stolen guardian key.
+// It also removes the only veto on the owner's queued changes, so each of
+// them restarts a full delay from now: users see the revocation and can leave
+// before any change it unblocks applies (fifth pass V9).
 func RevokeGuardian(cur realm) {
 	assertOwner(cur)
+	if guardian != owner {
+		t := now()
+		queue.Iterate("", "", func(k string, v any) bool {
+			if a := v.(*action); a.ETA < t+delay {
+				a.ETA = t + delay
+				chain.Emit("Delayed", "id", k, "eta", fmtInt(a.ETA), "reason", "guardian revoked")
+			}
+			return false
+		})
+	}
 	guardian = owner
 	chain.Emit("GuardianRevoked", "guardian", owner.String())
 }
@@ -288,7 +324,7 @@ func RevokeGuardian(cur realm) {
 func QueueCreateMarket(cur realm,
 	loanToken, collateralToken, poolPath string, window uint32, maxDeviation int32, minLiquidity string,
 	maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
-	supplyCap, borrowCap, collateralCap int64,
+	supplyCap, borrowCap, collateralCap, minDebt int64,
 	rateBase, rateSlope1, rateSlope2, rateKink uint64,
 	feeRecipient address,
 ) uint64 {
@@ -298,15 +334,16 @@ func QueueCreateMarket(cur realm,
 	}
 	grc20reg.MustGet(loanToken)
 	grc20reg.MustGet(collateralToken)
-	newOracleConfig(poolPath, loanToken, collateralToken, window, maxDeviation, minLiquidity) // validate now
+	cfg := newOracleConfig(poolPath, loanToken, collateralToken, window, maxDeviation, minLiquidity) // validate now
 	if !feeRecipient.IsValid() {
 		panic(errBadAddress)
 	}
 	return enqueue(&action{
 		Kind: kindCreateMarket, LoanToken: loanToken, CollateralToken: collateralToken,
 		PoolPath: poolPath, Window: window, MaxDeviation: maxDeviation, MinLiquidity: minLiquidity, Addr: feeRecipient,
+		Impl: cfg.Impl,
 		Params: buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor,
-			supplyCap, borrowCap, collateralCap, rateBase, rateSlope1, rateSlope2, rateKink),
+			supplyCap, borrowCap, collateralCap, minDebt, rateBase, rateSlope1, rateSlope2, rateKink),
 		Summary: "borrow " + loanToken + " against " + collateralToken,
 	})
 }
@@ -314,7 +351,7 @@ func QueueCreateMarket(cur realm,
 // QueueSetParams proposes new risk parameters for a market.
 func QueueSetParams(cur realm, marketID uint64,
 	maxLTV, lltv, bonus, closeFactor, reserveFactor uint64,
-	supplyCap, borrowCap, collateralCap int64,
+	supplyCap, borrowCap, collateralCap, minDebt int64,
 	rateBase, rateSlope1, rateSlope2, rateKink uint64,
 ) uint64 {
 	assertOwner(cur)
@@ -322,7 +359,7 @@ func QueueSetParams(cur realm, marketID uint64,
 	return enqueue(&action{
 		Kind: kindSetParams, MarketID: marketID,
 		Params: buildParams(maxLTV, lltv, bonus, closeFactor, reserveFactor,
-			supplyCap, borrowCap, collateralCap, rateBase, rateSlope1, rateSlope2, rateKink),
+			supplyCap, borrowCap, collateralCap, minDebt, rateBase, rateSlope1, rateSlope2, rateKink),
 		Summary: "new risk parameters for market " + key(marketID),
 	})
 }
@@ -333,15 +370,16 @@ func QueueSetParams(cur realm, marketID uint64,
 func QueueSetOracle(cur realm, marketID uint64, poolPath string, window uint32, maxDeviation int32, minLiquidity string) uint64 {
 	assertOwner(cur)
 	e := mustGet(marketID)
+	c := e.Oracle
 	if poolPath == "" {
-		c := e.Oracle
 		c.setTolerances(window, maxDeviation, minLiquidity) // validate now
 	} else {
-		newOracleConfig(poolPath, e.LoanToken, e.CollateralToken, window, maxDeviation, minLiquidity)
+		c = newOracleConfig(poolPath, e.LoanToken, e.CollateralToken, window, maxDeviation, minLiquidity)
 	}
 	return enqueue(&action{Kind: kindSetOracle, MarketID: marketID, PoolPath: poolPath,
-		Window: window, MaxDeviation: maxDeviation, MinLiquidity: minLiquidity,
-		Summary: "oracle " + poolPath + " window " + strconv.FormatUint(uint64(window), 10) + "s for market " + key(marketID)})
+		Window: window, MaxDeviation: maxDeviation, MinLiquidity: minLiquidity, Impl: c.Impl,
+		Summary: "oracle " + poolPath + " window " + strconv.FormatUint(uint64(window), 10) + "s for market " + key(marketID) +
+			", pool implementation " + c.Impl})
 }
 
 // QueueSetFeeRecipient proposes a new fee recipient for a market.
@@ -397,6 +435,16 @@ func Execute(cur realm, actionID uint64) uint64 {
 	if t > a.ETA+GracePeriod {
 		panic(errExpired)
 	}
+	// Checks that only read state run while the action is still queued.
+	switch a.Kind {
+	case kindCreateMarket:
+		mustSameImpl(a)
+	case kindSetParams:
+		mustLeaveFirst(mustGet(a.MarketID), a, t)
+	case kindSetOracle:
+		mustLeaveFirst(mustGet(a.MarketID), a, t)
+		mustSameImpl(a)
+	}
 	queue.Remove(key(actionID))
 
 	var created uint64
@@ -435,6 +483,28 @@ func Execute(cur realm, actionID uint64) uint64 {
 	}
 	chain.Emit("Executed", "id", key(actionID), "kind", string(a.Kind), "market", key(created+a.MarketID))
 	return created
+}
+
+// mustLeaveFirst refuses a risk change while its market is paused, and until
+// one full delay after withdrawals reopened, if they were closed at any time
+// after the change was queued (a pause and the grace after it: withdrawals
+// reopen at LiquidationsFrom). An owner could otherwise pause (instantly),
+// queue a change, and let it apply while withdrawals were blocked for the
+// whole delay, which breaks the promise that users can see a change coming and
+// leave first (fifth pass V9, fourth pass D1).
+func mustLeaveFirst(e *entry, a *action, t int64) {
+	if e.M.Paused || (e.LiquidationsFrom > a.Queued && t < e.LiquidationsFrom+delay) {
+		panic(errLeaveFirst)
+	}
+}
+
+// mustSameImpl refuses an oracle approval when GnoSwap's pool implementation
+// is no longer the one live when the action was queued: the pin must name
+// code users could review during the delay (fifth pass V10).
+func mustSameImpl(a *action) {
+	if liveImpl() != a.Impl {
+		panic(errImplChanged)
+	}
 }
 
 // AcceptOwnership completes a queued ownership transfer.

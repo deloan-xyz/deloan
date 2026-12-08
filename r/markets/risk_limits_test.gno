@@ -17,17 +17,17 @@ func TestHardLimits(cur realm, t *testing.T) {
 	queueLLTV := func(lltv, bonus uint64) uint64 {
 		testing.SetRealm(testing.NewUserRealm(own))
 		return QueueSetParams(cross(cur), id, lltv-10*pct, lltv, bonus, 50*pct, 10*pct,
-			1_000_000_000, 1_000_000_000, 1_000_000_000, 2*pct, 5*pct, 75*pct, 80*pct)
+			1_000_000_000, 1_000_000_000, 1_000_000_000, 0, 2*pct, 5*pct, 75*pct, 80*pct)
 	}
 	aborts(t, "hard limits", func() { queueLLTV(81*pct, 8*pct) })
 	aborts(t, "hard limits", func() { queueLLTV(70*pct, 1*pct) })
 	aborts(t, "hard limits", func() { queueLLTV(70*pct, 16*pct) })
 
 	// CheckParams gives front ends the same answer without a transaction.
-	if r := CheckParams(60*pct, 70*pct, 8*pct, 50*pct, 10*pct, 1, 1, 1, 2*pct, 5*pct, 75*pct, 80*pct); r != "" {
+	if r := CheckParams(60*pct, 70*pct, 8*pct, 50*pct, 10*pct, 1, 1, 1, 0, 2*pct, 5*pct, 75*pct, 80*pct); r != "" {
 		t.Fatalf("valid params rejected: %s", r)
 	}
-	if r := CheckParams(70*pct, 81*pct, 8*pct, 50*pct, 10*pct, 1, 1, 1, 2*pct, 5*pct, 75*pct, 80*pct); !strings.Contains(r, "hard limits") {
+	if r := CheckParams(70*pct, 81*pct, 8*pct, 50*pct, 10*pct, 1, 1, 1, 0, 2*pct, 5*pct, 75*pct, 80*pct); !strings.Contains(r, "hard limits") {
 		t.Fatalf("81%% LLTV accepted: %q", r)
 	}
 
@@ -70,11 +70,12 @@ func TestLiquidationGraceAfterUnpause(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(own))
 	Pause(cross(cur), id)
 	pool.StubSet(cross(cur), POOL, -1864, -1864, false) // COLL falls ~17%: bob is underwater
+	testing.SkipHeights(LiquidationGrace/5 + 1)         // paused for over an hour: the full grace
 	testing.SetRealm(testing.NewUserRealm(own))
 	Unpause(cross(cur), id)
 
 	fund(cur, carol, "LOAN", 10_000)
-	aborts(t, "one hour after an unpause", func() { Liquidate(cross(cur), id, bob, 100) })
+	aborts(t, "after an unpause", func() { Liquidate(cross(cur), id, bob, 100) })
 	if strings.Contains(LiquidatableJSON(id, "", 10), bob.String()) {
 		t.Fatal("bob listed as liquidatable during the grace period")
 	}
@@ -104,6 +105,7 @@ func TestUnpauseNeedsAPause(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(own))
 	Pause(cross(cur), id)
 	pool.StubSet(cross(cur), POOL, -1864, -1864, false)
+	testing.SkipHeights(LiquidationGrace/5 + 1)
 	testing.SetRealm(testing.NewUserRealm(own))
 	Unpause(cross(cur), id)
 	if IsLiquidatable(id, bob) {

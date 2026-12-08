@@ -1,7 +1,8 @@
 // Package tdln is a TESTNET-ONLY stand-in for the Deloan governance token,
 // so token voting (70% of every decision at launch) can be tried before the
-// real token exists. Anyone can draw from the faucet, at most once an hour
-// per address. It has no value. Never deploy on mainnet.
+// real token exists. User accounts can draw from the faucet once a day each,
+// up to FaucetDailyCap draws a day in all. It has no value. Never deploy on
+// mainnet.
 package tdln
 
 import (
@@ -13,14 +14,17 @@ import (
 )
 
 const (
-	FaucetAmount   int64 = 1_000_000_000 // 1,000 TDLN (6 decimals)
-	FaucetCooldown int64 = 3600
+	FaucetAmount   int64 = 100_000_000 // 100 TDLN (6 decimals)
+	FaucetCooldown int64 = 86400       // one draw per address per 24 hours
+	FaucetDailyCap int64 = 100         // draws per UTC day, all addresses together
 )
 
 var (
 	Token  *grc20.Token
 	ledger *grc20.PrivateLedger
 	last   = avl.NewTree() // address -> last faucet time
+	day    int64           // the UTC day (days since 1970) draws counts
+	draws  int64           // draws paid on that day
 )
 
 func init(cur realm) {
@@ -28,17 +32,47 @@ func init(cur realm) {
 	grc20reg.Register(cross(cur), Token, "")
 }
 
-// Faucet sends FaucetAmount to the caller, once per FaucetCooldown.
+// Faucet sends FaucetAmount to the caller. Only user accounts can draw (a
+// realm could otherwise draw for many addresses in one transaction), each at
+// most once per FaucetCooldown, and the faucet pays at most FaucetDailyCap
+// draws per UTC day in all.
 func Faucet(cur realm) {
-	caller := cur.Previous().Address()
-	now := time.Now().Unix()
-	if v := last.Get(caller.String()); v != nil && now-v.(int64) < FaucetCooldown {
-		panic("tdln: faucet used less than an hour ago")
+	prev := cur.Previous()
+	if !prev.IsUser() {
+		panic("tdln: only user accounts can draw from the faucet")
 	}
+	caller := prev.Address()
+	now := time.Now().Unix()
+	if now < NextDraw(caller) {
+		panic("tdln: one draw per address per 24 hours")
+	}
+	if DrawsLeftToday() <= 0 {
+		panic("tdln: the faucet has paid all its draws for today; more at 00:00 UTC")
+	}
+	if d := now / 86400; d != day {
+		day, draws = d, 0
+	}
+	draws++
 	last.Set(caller.String(), now)
 	if err := ledger.Mint(caller, FaucetAmount); err != nil {
 		panic(err)
 	}
+}
+
+// NextDraw is the time from which a may draw again (0 if it never drew).
+func NextDraw(a address) int64 {
+	if v := last.Get(a.String()); v != nil {
+		return v.(int64) + FaucetCooldown
+	}
+	return 0
+}
+
+// DrawsLeftToday is how many more draws the faucet pays before 00:00 UTC.
+func DrawsLeftToday() int64 {
+	if time.Now().Unix()/86400 != day {
+		return FaucetDailyCap
+	}
+	return FaucetDailyCap - draws
 }
 
 func BalanceOf(owner address) int64          { return Token.BalanceOf(owner) }

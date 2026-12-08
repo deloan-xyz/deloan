@@ -5,6 +5,9 @@
 // with the same constants GnoSwap uses on mainnet (p/gnoswap/gnsmath/v1).
 // Price converts that to the market engine's scale: loan units per collateral
 // unit, times 1e36.
+//
+// SqrtRatioAtTick ports Uniswap V3's TickMath library, which Uniswap publishes
+// under GPL-2.0-or-later. Deloan is GPL-3.0-or-later.
 package tickprice
 
 import (

@@ -50,18 +50,26 @@ type holder struct {
 }
 
 type storm struct {
-	ID    int
-	Start int64
-	End   int64
-	Title string
+	ID        int
+	Start     int64
+	End       int64
+	Title     string
+	Cancelled bool // called off before it started; it still counts for nothing
 }
 
 // MinStormNotice is how far ahead a storm must be announced, so players in
 // every time zone can get ready (testnet activity is light and scattered).
 const MinStormNotice int64 = 72 * 3600
 
+// MaxLeaderboard bounds the leaderboard SeasonJSON returns.
+const MaxLeaderboard = 100
+
 var (
-	holders   = avl.NewTree() // address -> *holder
+	holders = avl.NewTree() // address -> *holder
+	// rank orders the holders for the leaderboard (rankKey -> address). Award
+	// and Revoke keep it in step, so no read sorts all holders (fifth pass
+	// V14: a sort on every read ran out of query gas at about 1,600 holders).
+	rank      = avl.NewTree()
 	storms    []storm
 	finalized bool
 	endedAt   int64
@@ -99,19 +107,23 @@ func Award(cur realm, addr address, badge, reason string) {
 	if !addr.IsValid() {
 		panic("season: invalid address")
 	}
+	k := addr.String()
 	h := get(addr)
 	if h == nil {
 		h = &holder{}
-		holders.Set(addr.String(), h)
-	}
-	for _, a := range h.Awards {
-		if a.Badge == badge {
-			panic("season: already awarded")
+		holders.Set(k, h)
+	} else {
+		for _, a := range h.Awards {
+			if a.Badge == badge {
+				panic("season: already awarded")
+			}
 		}
+		rank.Remove(rankKey(k, h))
 	}
 	now := time.Now().Unix()
 	h.Awards = append(h.Awards, award{Badge: badge, At: now, Reason: reason})
 	h.Last = now
+	rank.Set(rankKey(k, h), k)
 	chain.Emit("BadgeAwarded", "address", addr.String(), "badge", badge, "reason", reason)
 }
 
@@ -124,21 +136,29 @@ func Revoke(cur realm, addr address, badge, reason string) {
 	if h == nil {
 		panic("season: no badges")
 	}
-	kept := h.Awards[:0]
-	found := false
+	var kept []award
+	last := int64(0)
 	for _, a := range h.Awards {
 		if a.Badge == badge {
-			found = true
 			continue
 		}
 		kept = append(kept, a)
+		if a.At > last {
+			last = a.At
+		}
 	}
-	if !found {
+	if len(kept) == len(h.Awards) {
 		panic("season: badge not held")
 	}
-	h.Awards = kept
+	k := addr.String()
+	rank.Remove(rankKey(k, h))
+	// Ties go to whoever reached the count first: after a revoke that is the
+	// time of the latest badge still held.
+	h.Awards, h.Last = kept, last
 	if len(kept) == 0 {
-		holders.Remove(addr.String())
+		holders.Remove(k)
+	} else {
+		rank.Set(rankKey(k, h), k)
 	}
 	chain.Emit("BadgeRevoked", "address", addr.String(), "badge", badge, "reason", reason)
 }
@@ -158,6 +178,25 @@ func ScheduleStorm(cur realm, start, durationSeconds int64, title string) int {
 	storms = append(storms, storm{ID: id, Start: start, End: start + durationSeconds, Title: title})
 	chain.Emit("StormScheduled", "id", strconv.Itoa(id), "start", strconv.FormatInt(start, 10), "title", title)
 	return id
+}
+
+// CancelStorm calls off an announced storm before it starts. It stays listed,
+// marked cancelled, so the record of what was announced is kept; the badge
+// script ignores it.
+func CancelStorm(cur realm, id int) {
+	mustOwner(cur)
+	mustOpen()
+	if id < 1 || id > len(storms) {
+		panic("season: no such storm")
+	}
+	if storms[id-1].Cancelled {
+		panic("season: storm already cancelled")
+	}
+	if time.Now().Unix() >= storms[id-1].Start {
+		panic("season: the storm has started; only a storm that has not can be cancelled")
+	}
+	storms[id-1].Cancelled = true
+	chain.Emit("StormCancelled", "id", strconv.Itoa(id))
 }
 
 // SetSchedule publishes the season's planned start and end (unix seconds).
@@ -232,35 +271,34 @@ type ranked struct {
 	last  int64
 }
 
-func ranking() []ranked {
+// rankKey orders the leaderboard: most badges first, then whoever reached
+// that count first, then by address.
+func rankKey(addr string, h *holder) string {
+	last := strconv.FormatInt(h.Last, 10)
+	return strconv.Itoa(9-len(h.Awards)) + ":" + strings.Repeat("0", 20-len(last)) + last + ":" + addr
+}
+
+// leaders returns the first n holders in leaderboard order.
+func leaders(n int) []ranked {
 	var rs []ranked
-	holders.Iterate("", "", func(k string, v any) bool {
-		h := v.(*holder)
-		rs = append(rs, ranked{k, len(h.Awards), h.Last})
-		return false
-	})
-	// Insertion sort: badge count desc, then earliest to reach it.
-	for i := 1; i < len(rs); i++ {
-		for j := i; j > 0 && less(rs[j], rs[j-1]); j-- {
-			rs[j], rs[j-1] = rs[j-1], rs[j]
-		}
+	if n <= 0 {
+		return rs
 	}
+	rank.Iterate("", "", func(_ string, v any) bool {
+		a := v.(string)
+		h := holders.Get(a).(*holder)
+		rs = append(rs, ranked{a, len(h.Awards), h.Last})
+		return len(rs) >= n
+	})
 	return rs
 }
 
-func less(a, b ranked) bool {
-	if a.count != b.count {
-		return a.count > b.count
-	}
-	if a.last != b.last {
-		return a.last < b.last
-	}
-	return a.addr < b.addr
-}
-
 // SeasonJSON describes the season for the app: badges, mint table, storms,
-// totals and the top of the leaderboard.
+// totals and the top of the leaderboard (at most MaxLeaderboard entries).
 func SeasonJSON(top int) string {
+	if top > MaxLeaderboard {
+		top = MaxLeaderboard
+	}
 	var b strings.Builder
 	b.WriteString(`{"finalized":` + strconv.FormatBool(finalized) + `,"endedAt":` + strconv.FormatInt(endedAt, 10))
 	b.WriteString(`,"now":` + strconv.FormatInt(time.Now().Unix(), 10))
@@ -281,14 +319,11 @@ func SeasonJSON(top int) string {
 			b.WriteString(",")
 		}
 		b.WriteString(`{"id":` + strconv.Itoa(s.ID) + `,"start":` + strconv.FormatInt(s.Start, 10) +
-			`,"end":` + strconv.FormatInt(s.End, 10) + `,"title":` + q(s.Title) + `}`)
+			`,"end":` + strconv.FormatInt(s.End, 10) + `,"title":` + q(s.Title) +
+			`,"cancelled":` + strconv.FormatBool(s.Cancelled) + `}`)
 	}
-	rs := ranking()
-	b.WriteString(`],"holders":` + strconv.Itoa(len(rs)) + `,"leaderboard":[`)
-	for i, r := range rs {
-		if i >= top {
-			break
-		}
+	b.WriteString(`],"holders":` + strconv.Itoa(holders.Size()) + `,"leaderboard":[`)
+	for i, r := range leaders(top) {
 		if i > 0 {
 			b.WriteString(",")
 		}
@@ -354,26 +389,31 @@ func Render(path string) string {
 	if len(storms) > 0 {
 		b.WriteString("\n## Storms\n\n")
 		for _, s := range storms {
-			b.WriteString("- " + time.Unix(s.Start, 0).UTC().Format("2006-01-02 15:04 UTC") + ": " + md(s.Title) + "\n")
+			line := "- " + time.Unix(s.Start, 0).UTC().Format("2006-01-02 15:04 UTC") + ": " + md(s.Title)
+			if s.Cancelled {
+				line += " (cancelled)"
+			}
+			b.WriteString(line + "\n")
 		}
 	}
 	b.WriteString("\n## Leaderboard\n\n")
-	rs := ranking()
+	rs := leaders(50)
 	if len(rs) == 0 {
 		b.WriteString("No badges yet.\n")
 	}
 	for i, r := range rs {
-		if i >= 50 {
-			break
-		}
 		b.WriteString(strconv.Itoa(i+1) + ". `" + r.addr + "`: " + strings.ReplaceAll(BadgesOf(address(r.addr)), ",", ", ") +
 			" (" + strconv.Itoa(mintsFor[r.count]) + " mints)\n")
 	}
 	return b.String()
 }
 
-// q quotes a string for JSON (ASCII-safe for our fixed inputs; titles and
-// reasons come from the owner and are escaped by hand).
+// q quotes a string for JSON and keeps the result printable ASCII: every
+// other character becomes a \u escape (a surrogate pair above U+FFFF, and
+// U+FFFD for invalid UTF-8). vm/qeval re-quotes a returned string Go-style,
+// so DEL or another non-printable character in an owner-written title or
+// reason would reach the app as a \x escape that JSON.parse rejects (fifth
+// pass V19).
 func q(s string) string {
 	var out strings.Builder
 	out.WriteString(`"`)
@@ -383,14 +423,26 @@ func q(s string) string {
 			out.WriteString(`\"`)
 		case r == '\\':
 			out.WriteString(`\\`)
-		case r < 0x20:
-			out.WriteString(" ")
-		default:
+		case r >= 0x20 && r < 0x7f:
 			out.WriteRune(r)
+		case r > 0xffff:
+			r -= 0x10000
+			writeU4(&out, 0xd800+(r>>10))
+			writeU4(&out, 0xdc00+(r&0x3ff))
+		default:
+			writeU4(&out, r)
 		}
 	}
 	out.WriteString(`"`)
 	return out.String()
+}
+
+func writeU4(out *strings.Builder, r rune) {
+	const hex = "0123456789abcdef"
+	out.WriteString(`\u`)
+	for shift := 12; shift >= 0; shift -= 4 {
+		out.WriteString(string(hex[(r>>uint(shift))&0xf]))
+	}
 }
 
 // md keeps owner-written titles from breaking the page's Markdown.

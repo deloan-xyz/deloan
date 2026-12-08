@@ -55,6 +55,8 @@ func marketJSON(e *entry) string {
 	b.boolean("frozen", m.Frozen)
 	b.boolean("paused", m.Paused)
 	b.num("liquidationsFrom", fmtInt(e.LiquidationsFrom))
+	b.num("pausedAt", fmtInt(e.PausedAt))
+	b.num("unpausedAt", fmtInt(e.UnpausedAt))
 	b.num("positions", strconv.Itoa(m.PositionCount()))
 	b.num("lastUpdate", fmtInt(m.LastUpdate))
 	b.num("now", fmtInt(t))
@@ -84,6 +86,7 @@ func paramsJSON(p market.Params) string {
 	b.str("supplyCap", fmtInt(p.SupplyCap))
 	b.str("borrowCap", fmtInt(p.BorrowCap))
 	b.str("collateralCap", fmtInt(p.CollateralCap))
+	b.str("minDebt", fmtInt(p.MinDebt))
 	b.str("rateBase", strconv.FormatUint(p.Rate.Base, 10))
 	b.str("rateSlope1", strconv.FormatUint(p.Rate.Slope1, 10))
 	b.str("rateSlope2", strconv.FormatUint(p.Rate.Slope2, 10))
@@ -198,23 +201,70 @@ func WalletJSON(account address) string {
 	return "[" + strings.Join(parts, ",") + "]"
 }
 
+// Paging for the borrower views: one page visits at most pageScan positions,
+// with debt or without, and checks at most maxPageItems borrowers, so no page
+// can exceed the query gas however many dust positions a market holds (fifth
+// pass V27). A page can therefore hold fewer items than asked, even none,
+// while more follow: continue from `next` until it is "".
+const (
+	pageScan     = 1000
+	maxPageItems = 200
+)
+
+// scanBorrowers calls fn for up to limit accounts with debt after `after`,
+// visiting at most budget positions, and returns the cursor for the next page
+// ("" when the scan reached the end).
+func scanBorrowers(m *market.Market, after string, limit, budget int, fn func(a address, p market.Position)) string {
+	if limit < 1 {
+		limit = 1
+	}
+	if limit > maxPageItems {
+		limit = maxPageItems
+	}
+	next, visited, found, stopped := "", 0, 0, false
+	m.IteratePositionsAfter(after, func(a address, p market.Position) bool {
+		visited++
+		next = a.String()
+		if !p.BorrowShares.IsZero() {
+			found++
+			fn(a, p)
+		}
+		stopped = found >= limit || visited >= budget
+		return stopped
+	})
+	if !stopped {
+		return ""
+	}
+	return next
+}
+
+// BorrowersJSON lists accounts with debt whose address sorts after `after`
+// ("" to start) as {"items":[addresses],"next":cursor}; see pageScan. For
+// liquidation bots and indexers.
+func BorrowersJSON(marketID uint64, after string, limit int) string {
+	var items []string
+	next := scanBorrowers(mustGet(marketID).M, after, limit, pageScan, func(a address, _ market.Position) {
+		items = append(items, jsonString(a.String()))
+	})
+	var b jb
+	b.obj()
+	b.raw("items", "["+strings.Join(items, ",")+"]")
+	b.str("next", next)
+	return b.end()
+}
+
 // LiquidatableJSON lists liquidatable borrowers with their debt, collateral
-// and health factor, scanning up to `limit` borrowers after `after`. `next`
-// is the cursor for the following page ("" at the end).
+// and health factor, checking up to `limit` borrowers after `after`. `next`
+// is the cursor for the following page ("" at the end); see pageScan.
 func LiquidatableJSON(marketID uint64, after string, limit int) string {
 	e := mustGet(marketID)
 	m := e.M
 	t := now()
 	q := e.Oracle.read()
+	open := q.Err == nil && e.liquidationsOpen(t)
 	var items []string
-	next, scanned := "", 0
-	m.IteratePositionsAfter(after, func(a address, p market.Position) bool {
-		if p.BorrowShares.IsZero() {
-			return false
-		}
-		scanned++
-		next = a.String()
-		if q.Err == nil && e.liquidationsOpen(t) && m.IsLiquidatableAt(t, a, q.Price) {
+	next := scanBorrowers(m, after, limit, pageScan, func(a address, p market.Position) {
+		if open && m.IsLiquidatableAt(t, a, q.Price) {
 			var b jb
 			b.obj()
 			b.str("account", a.String())
@@ -223,11 +273,7 @@ func LiquidatableJSON(marketID uint64, after string, limit int) string {
 			b.str("healthFactor", m.HealthFactorAt(t, a, q.Price).Dec())
 			items = append(items, b.end())
 		}
-		return scanned >= limit
 	})
-	if scanned < limit {
-		next = ""
-	}
 	var b jb
 	b.obj()
 	b.raw("items", "["+strings.Join(items, ",")+"]")
@@ -248,6 +294,10 @@ func AdminJSON() string {
 		b.num("id", strconv.FormatUint(a.ID, 10))
 		b.str("kind", string(a.Kind))
 		b.str("summary", a.Summary)
+		if a.Impl != "" {
+			b.str("impl", a.Impl)
+		}
+		b.num("queued", fmtInt(a.Queued))
 		b.num("eta", fmtInt(a.ETA))
 		b.num("expires", fmtInt(a.ETA+GracePeriod))
 		qs = append(qs, b.end())
@@ -295,8 +345,12 @@ func (b *jb) boolean(k string, v bool) {
 }
 func (b *jb) end() string { b.sb.WriteString("}"); return b.sb.String() }
 
-// jsonString escapes for JSON. strconv.Quote is not JSON-safe for every
-// input (it emits \x escapes), so escape by hand.
+// jsonString escapes for JSON and keeps the result printable ASCII: every
+// other character becomes a \u escape (a surrogate pair above U+FFFF, and
+// U+FFFD for invalid UTF-8). vm/qeval re-quotes a returned string Go-style,
+// so DEL or another non-printable character would arrive as a \x escape that
+// JSON.parse rejects, and one such character in a stored string could blank
+// a page (fifth pass V19). strconv.Quote is not JSON-safe either.
 func jsonString(s string) string {
 	var out strings.Builder
 	out.WriteString(`"`)
@@ -306,16 +360,26 @@ func jsonString(s string) string {
 			out.WriteString(`\"`)
 		case r == '\\':
 			out.WriteString(`\\`)
-		case r < 0x20:
-			out.WriteString(`\u00`)
-			out.WriteString(string("0123456789abcdef"[r>>4]))
-			out.WriteString(string("0123456789abcdef"[r&0xf]))
-		default:
+		case r >= 0x20 && r < 0x7f:
 			out.WriteRune(r)
+		case r > 0xffff:
+			r -= 0x10000
+			writeU4(&out, 0xd800+(r>>10))
+			writeU4(&out, 0xdc00+(r&0x3ff))
+		default:
+			writeU4(&out, r)
 		}
 	}
 	out.WriteString(`"`)
 	return out.String()
+}
+
+func writeU4(out *strings.Builder, r rune) {
+	const hex = "0123456789abcdef"
+	out.WriteString(`\u`)
+	for shift := 12; shift >= 0; shift -= 4 {
+		out.WriteString(string(hex[(r>>uint(shift))&0xf]))
+	}
 }
 
 func zeroSub(x, y *u256.Uint) *u256.Uint {

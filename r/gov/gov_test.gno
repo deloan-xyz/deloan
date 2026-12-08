@@ -48,9 +48,21 @@ func aborts(t *testing.T, substr string, f func()) {
 	}
 }
 
+// lockTDLN gives who 1,000 TDLN, as one faucet draw did before the faucet
+// was limited (the token supply the quorum tests see stays the same), and
+// locks amount. A draw now pays FaucetAmount once a day per address, so fresh
+// helper addresses draw and pass their tokens on.
+var tdlnHelpers int
+
 func lockTDLN(cur realm, who address, amount int64) {
-	testing.SetRealm(testing.NewUserRealm(who))
-	tdln.Faucet(cross(cur))
+	for minted := int64(0); minted < 1000*tdl; minted += tdln.FaucetAmount {
+		helper := testutils.TestAddress("tdln-helper-" + strconv.Itoa(tdlnHelpers))
+		tdlnHelpers++
+		testing.SetRealm(testing.NewUserRealm(helper))
+		tdln.Faucet(cross(cur))
+		testing.SetRealm(testing.NewUserRealm(helper))
+		tdln.Transfer(cross(cur), who, tdln.FaucetAmount)
+	}
 	testing.SetRealm(testing.NewUserRealm(who))
 	tdln.Approve(cross(cur), self, amount)
 	testing.SetRealm(testing.NewUserRealm(who))
@@ -75,7 +87,7 @@ func setup(cur realm, t *testing.T) uint64 {
 	testing.SetRealm(testing.NewUserRealm(admin))
 	aid := markets.QueueCreateMarket(cross(cur), LOAN, COLL, POOL, 1800, 200, "0",
 		60*pct, 70*pct, 8*pct, 50*pct, 10*pct,
-		1_000_000_000, 1_000_000_000, 1_000_000_000,
+		1_000_000_000, 1_000_000_000, 1_000_000_000, 0,
 		2*pct, 5*pct, 75*pct, 80*pct, treasury)
 	testing.SetRealm(testing.NewUserRealm(admin))
 	tr := markets.QueueTransferOwnership(cross(cur), self)
