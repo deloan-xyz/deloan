@@ -26,20 +26,52 @@ export class Wallet {
     if (!this.installed) throw new Error("Adena wallet not found. Install it from adena.app, then reload.");
     const r = await this.adena.AddEstablish("Deloan");
     if (r.status !== "success" && r.type !== "ALREADY_CONNECTED") throw new Error(r.message || "connection refused");
+    this.listen();
     await this.refresh();
+  }
+
+  // Reconnects without a prompt when this site was approved before.
+  async resume() {
+    if (!this.installed) return;
+    const r = await this.adena.GetAccount();
+    if (r?.status !== "success") return;
+    this.listen();
+    await this.refresh();
+  }
+
+  // Follows account and network switches made in Adena. Registered once,
+  // however the page connected.
+  listen() {
+    if (this.listening) return;
+    this.listening = true;
     this.adena.On?.("changedAccount", () => this.refresh());
     this.adena.On?.("changedNetwork", () => this.refresh());
   }
 
   async refresh() {
-    const r = await this.adena.GetAccount();
-    if (r.status !== "success") {
-      this.address = null;
-    } else {
-      this.address = r.data.address;
-      this.chainId = r.data.chainId;
-    }
+    this.set(await this.adena.GetAccount());
     this.onChange?.();
+  }
+
+  set(r) {
+    const ok = r?.status === "success";
+    this.address = ok ? r.data.address : null;
+    this.chainId = ok ? r.data.chainId : null;
+  }
+
+  // Right before signing: the wallet must still be on the account and the
+  // network the page was built for. If not, the page catches up and the
+  // action stops with the reason.
+  async verify() {
+    const before = this.address;
+    const r = await this.adena.GetAccount();
+    const a = r?.status === "success" ? r.data : null;
+    if (a && a.address === before && a.chainId === this.net.chainId) return;
+    this.set(r);
+    this.onChange?.();
+    if (!a) throw new Error("Your wallet is locked or not connected. Connect it, then try again.");
+    if (a.address !== before) throw new Error("Your wallet switched accounts. The page now shows that account: check it, then try again.");
+    throw new Error(`Your wallet is on ${a.chainId}; this site uses ${this.net.chainId}. Switch networks, then try again.`);
   }
 
   async switchNetwork() {

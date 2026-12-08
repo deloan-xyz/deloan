@@ -1,69 +1,129 @@
-import { pickNetwork } from "./config.js";
-import { Chain } from "./chain.js";
+import { pickNetwork, explorerUrl, offeredNetworks, DEFAULT_NETWORK } from "./config.js";
+import { DEV } from "./build.js";
+import { Chain, ChainError, readPages } from "./chain.js";
 import { Wallet } from "./wallet.js";
-import { plan } from "./plan.js";
-import { WAD, PRICE_SCALE, units, compact, pct, ratio, price, parseUnits, short, when, countdown, esc } from "./fmt.js";
+import { pkgAddress } from "./address.js";
+import { checkMarkets, checkAdmin, adminProblem, checkPosition, checkWallet, checkLiqPage,
+  checkGovConfig, checkVoter, checkHolder, checkProposal, checkProposals } from "./trust.js";
+import { plan, limit, check, repayOffer, liquidationMax, liquidationDefault, checkLiquidation, liquidationSeize, withdrawHold, liquidationHold,
+  FULL_LIQUIDATION_HF, GAS_RESERVE } from "./plan.js";
+import { WAD, PRICE_SCALE, units, compact, pct, ratio, price, parseUnits, parseAmount, short, clock, when, countdown, esc } from "./fmt.js";
 
 const net = pickNetwork();
-// Preview-only headless test shim (web/dev/mock-adena.js); never on mainnet.
-if (net.chainId === "dev" && new URLSearchParams(location.search).get("mock")) await import("../dev/mock-adena.js");
+// The headless wallet shim (web/dev/mock-adena.js) loads only in a development
+// copy: publish.sh ships neither web/dev nor a build.js with DEV set.
+if (DEV && net.chainId === "dev" && new URLSearchParams(location.search).get("mock")) await import("../dev/mock-adena.js");
 const chain = new Chain(net);
-const wallet = new Wallet(net, () => { Promise.all([refreshUser(), refreshSeason(), refreshGov()]).then(render); });
+const wallet = new Wallet(net, () => {
+  // One account's figures never show under another's address.
+  if (state.account !== wallet.address) {
+    state.positions = {}; state.tokens = {}; state.native = 0n; state.failed.user = ""; state.userAt = 0;
+    state.account = wallet.address; state.liqSel = null;
+  }
+  Promise.all([refreshUser(), refreshSeason(), refreshGov()]).then(render);
+});
 const $ = (s) => document.querySelector(s);
 
+// The address users approve: derived from the realm path, never a node's word.
+let SPENDER = null, spenderError = "";
+try { SPENDER = await pkgAddress(net.realm); } catch (e) { spenderError = e.message; }
+// Likewise governance's, which voters approve to lock their tokens.
+let GOV_ADDRESS = null;
+if (net.gov) try { GOV_ADDRESS = await pkgAddress(net.gov); } catch { /* checkGovConfig reports it */ }
+
 const state = {
-  markets: null, admin: null, error: null,
-  positions: {}, tokens: {}, native: 0n,
-  liq: {}, panel: { tab: "supply", text: "" }, busy: false,
+  markets: null, admin: null, trust: "", notLive: false,
+  // Why the latest read failed ("" when it worked); the figures on screen are
+  // then from readAt (markets) and userAt (the account), and actions stay off
+  // until a read succeeds.
+  failed: { markets: "", user: "" }, readAt: 0, userAt: 0,
+  account: null, positions: {}, tokens: {}, native: 0n,
+  liq: {}, liqSel: null, panel: { tab: "supply", text: "" }, busy: false,
   season: null, holder: null, username: null,
-  usdGnot: null, usdAt: 0,
+  usdGnot: null, usdTried: 0,
   gov: null, form: { pkind: "params" },
 };
 
-const GAS_RESERVE = 2_000_000n; // keep 2 GNOT for fees when spending native GNOT
-const ALL = 1n << 62n;            // "everything" for Withdraw and Repay
+const ALL = 1n << 62n;            // "everything" for Withdraw
+const LIQ_PAGE = 100;             // borrowers per LiquidatableJSON call
+const LIQ_MAX_PAGES = 25;         // pages per market per scan
+const LIQ_CEILING_PAGES = 100;    // pages per market per refresh, however far scanned
 
 // ---------- data ----------
 
 async function refreshMarkets() {
   try {
     const [markets, admin] = await Promise.all([chain.json("MarketsJSON()"), chain.json("AdminJSON()")]);
-    state.markets = markets;
-    state.admin = admin;
-    state.error = null;
+    const ms = checkMarkets(net, markets), ad = checkAdmin(admin);
+    state.markets = ms;
+    state.admin = ad;
+    state.trust = spenderError || adminProblem(admin, SPENDER);
+    state.failed.markets = "";
+    state.notLive = false;
+    state.readAt = Date.now();
   } catch (e) {
-    state.error = e.message;
+    // Until the markets realm is deployed the node says it has no such
+    // package: the page then says Deloan is not open here yet, not an error.
+    state.notLive = e instanceof ChainError && String(e.detail || "").includes(`package not found: ${net.realm}`);
+    state.failed.markets = e.message || String(e);
   }
 }
 
 async function refreshUser() {
   if (!wallet.address || wallet.wrongNetwork || !state.markets) {
-    state.positions = {}; state.tokens = {}; state.native = 0n;
+    state.positions = {}; state.tokens = {}; state.native = 0n; state.failed.user = "";
     return;
   }
-  const a = wallet.address;
+  const a = wallet.address, ms = state.markets;
   try {
     const [toks, native, ...pos] = await Promise.all([
       chain.json(`WalletJSON("${a}")`),
       chain.nativeBalance(a),
-      ...state.markets.map((m) => chain.json(`PositionJSON(${m.id}, "${a}")`)),
+      ...ms.map((m) => chain.json(`PositionJSON(${m.id}, "${a}")`)),
     ]);
-    state.tokens = Object.fromEntries(toks.map((t) => [t.key, t]));
+    if (a !== wallet.address) return; // the account changed meanwhile; its own read follows
+    const tokens = checkWallet(net, toks);
+    const positions = Object.fromEntries(ms.map((m, i) => [m.id, checkPosition(pos[i], a)]));
+    state.tokens = tokens;
     state.native = native;
-    state.positions = Object.fromEntries(state.markets.map((m, i) => [m.id, pos[i]]));
+    state.positions = positions;
+    state.failed.user = "";
+    state.userAt = Date.now();
   } catch (e) {
-    toast(`Could not load your position: ${e.message}`, "bad");
+    if (a !== wallet.address) return;
+    if (!state.failed.user) toast(`Could not load your position: ${e.message}`, "bad");
+    state.failed.user = e.message || String(e);
+  }
+}
+
+// Every page of LiquidatableJSON for one market, from `after`. A page can be
+// short, even empty, and still have a cursor: only next === "" ends the scan.
+async function scanLiquidations(m, after = "", maxPages = LIQ_MAX_PAGES) {
+  try {
+    return await readPages((cursor) => chain.json(`LiquidatableJSON(${m.id}, "${cursor}", ${LIQ_PAGE})`).then(checkLiqPage),
+      { after, maxPages });
+  } catch (e) {
+    return { items: [], next: "", error: e.message || String(e) };
   }
 }
 
 async function refreshLiquidations() {
   if (!state.markets) return;
   const out = {};
+  // As deep as the last scan went ("Scan further" adds pages), within a ceiling.
   await Promise.all(state.markets.map(async (m) => {
-    try { out[m.id] = await chain.json(`LiquidatableJSON(${m.id}, "", 100)`); }
-    catch (e) { out[m.id] = { items: [], error: e.message }; }
+    const pages = Math.min(Math.max(LIQ_MAX_PAGES, state.liq[m.id]?.pages || 0), LIQ_CEILING_PAGES);
+    out[m.id] = await scanLiquidations(m, "", pages);
   }));
   state.liq = out;
+}
+
+// Carries on a scan that stopped at the page limit.
+async function moreLiquidations(id) {
+  const m = market(id), l = state.liq[id];
+  if (!m || !l?.next) return;
+  const r = await scanLiquidations(m, l.next);
+  state.liq[id] = r.error ? { ...l, moreError: r.error } : { ...r, items: [...l.items, ...r.items], pages: l.pages + r.pages };
 }
 
 async function refreshSeason() {
@@ -98,55 +158,53 @@ async function refreshUsername() {
   }
 }
 
-// Mirrors namereg's ValidateNymFormat: nym- + 5 to 13 letters + 3 digits,
-// stem not starting with a reserved prefix. Reserved role names are only
-// checked on chain.
-const NYM_RE = /^nym-([a-z]{5,13})\d{3}$/;
-const NYM_RESERVED = ["gl", "g1", "gno"];
-function nymError(name) {
-  const m = NYM_RE.exec(name);
-  if (!m) return "Use nym- then 5 to 13 lowercase letters, then 3 digits, like nym-alice123.";
-  const bad = NYM_RESERVED.find((p) => m[1].startsWith(p));
-  return bad ? `Names may not start with "${bad}" after nym-.` : "";
-}
+// The format namereg's ValidateNymFormat checks: nym- + 5 to 13 letters + 3
+// digits. Reserved names and prefixes are left to the registry, which
+// refuses them itself.
+const NYM_RE = /^nym-[a-z]{5,13}\d{3}$/;
+const nymError = (name) => NYM_RE.test(name) ? "" : "Use nym- then 5 to 13 lowercase letters, then 3 digits, like nym-alice123.";
 
 function usernameCard() {
   const s = state.season, u = state.username;
   if (!s?.usernameRequired) return "";
-  const head = `<h2>Your gno.land username</h2><p class="muted" style="margin:6px 0 0">Badges count only for addresses with a registered gno.land username. It is free and takes one transaction.</p>`;
-  if (!wallet.address) return `<div class="card card-pad">${head}<div style="margin-top:12px"><button class="btn btn-sm btn-primary" data-act="connect">Connect to check yours</button></div></div>`;
+  const head = `<h2>Your gno.land username</h2><p class="muted sub">Badges count only for addresses with a registered gno.land username. It is free and takes one transaction.</p>`;
+  if (!wallet.address) return `<div class="card card-pad">${head}<div class="mt-12"><button class="btn btn-sm btn-primary" data-act="connect">Connect to check yours</button></div></div>`;
   if (!u) return `<div class="card card-pad">${head}${loading(1)}</div>`;
   if (!u.available) return `<div class="card card-pad">${head}<p class="note">The username registry is not on this network.</p></div>`;
-  if (u.name) return `<div class="card card-pad">${head}<p style="margin:12px 0 0"><span class="badge good">Registered</span> <b class="mono">${esc(u.name)}</b>: your badges count.</p></div>`;
+  if (u.name) return `<div class="card card-pad">${head}<p class="line"><span class="badge good">Registered</span> <b class="mono">${esc(u.name)}</b>: your badges count.</p></div>`;
   const name = (state.form.uname || "").trim();
   const err = name ? nymError(name) : "";
   const price = u.price > 0n ? `${units(u.price, 6)} GNOT` : "free";
   return `<div class="card card-pad">${head}
-    <div class="power-actions" style="margin-top:12px">
-      <div class="field lock-field"><div class="field-row"><input id="uname" data-bind="uname" autocomplete="off" spellcheck="false" placeholder="nym-alice123" value="${esc(state.form.uname || "")}"></div></div>
+    <div class="power-actions mt-12">
+      <div class="field lock-field"><div class="field-row"><input id="uname" data-bind="uname" autocomplete="off" spellcheck="false" placeholder="nym-alice123" aria-label="gno.land username to register" value="${esc(state.form.uname || "")}"></div></div>
       <button class="btn btn-primary" data-act="register-name" ${!name || err || u.paused || state.busy ? "disabled" : ""}>Register (${price})</button>
     </div>
-    <p class="${err ? "bad-text" : "note"}" style="margin-top:8px">${err ? esc(err) : u.paused ? "Registration is paused by gno.land governance right now." : "Format: nym-, 5 to 13 lowercase letters, 3 digits. It also lets you publish code under that name on gno.land."}</p>
+    <p class="${err ? "bad-text" : "note"} mt-8">${err ? esc(err) : u.paused ? "Registration is paused by gno.land governance right now." : "Format: nym-, 5 to 13 lowercase letters, 3 digits. It also lets you publish code under that name on gno.land."}</p>
   </div>`;
 }
 
+// Governance reads. The token voters lock and the address they approve for it
+// are the pinned ones (config.js govToken, the gov realm's derived address);
+// a node that reports others turns governance actions off (state.gov.trust).
 async function refreshGov() {
   if (!net.gov) return;
   try {
-    const cfg = await chain.jsonAt(net.gov, "ConfigJSON()");
-    const props = await chain.jsonAt(net.gov, "ProposalsJSON(0, 20)");
-    const g = { cfg, props, voter: null, holder: null, bal: 0n, allowance: 0n };
+    const cfg = checkGovConfig(net, await chain.jsonAt(net.gov, "ConfigJSON()"), GOV_ADDRESS);
+    const props = checkProposals(await chain.jsonAt(net.gov, "ProposalsJSON(0, 20)"));
+    const g = { cfg, props, voter: null, holder: null, bal: 0n, allowance: 0n, trust: cfg.problem };
     const a = wallet.address && !wallet.wrongNetwork ? wallet.address : null;
-    if (a) {
-      const tokRealm = cfg.token.slice(0, cfg.token.lastIndexOf("."));
+    if (a && net.govToken && GOV_ADDRESS) {
+      const tokRealm = net.govToken.realm;
       [g.voter, g.holder, g.bal, g.allowance] = await Promise.all([
-        chain.jsonAt(net.gov, `VoterJSON("${a}")`),
-        chain.jsonAt(net.founders, `HolderJSON("${a}")`),
+        chain.jsonAt(net.gov, `VoterJSON("${a}")`).then((v) => checkVoter(v, a)),
+        chain.jsonAt(net.founders, `HolderJSON("${a}")`).then((h) => checkHolder(h, a)),
         chain.intAt(tokRealm, `BalanceOf("${a}")`),
-        chain.intAt(tokRealm, `Allowance("${a}", "${cfg.address}")`),
+        chain.intAt(tokRealm, `Allowance("${a}", "${GOV_ADDRESS}")`),
       ]);
       // Open proposals again with this voter, to know what it can still cast.
-      g.props = await Promise.all(props.map((p) => p.status === "voting" ? chain.jsonAt(net.gov, `ProposalJSON(${p.id}, "${a}")`) : p));
+      g.props = await Promise.all(props.map((p) => !p.malformed && p.status === "voting"
+        ? chain.jsonAt(net.gov, `ProposalJSON(${p.id}, "${a}")`).then(checkProposal) : p));
     }
     state.gov = g;
   } catch (e) {
@@ -154,17 +212,22 @@ async function refreshGov() {
   }
 }
 
-// GNOT's USD price for display, at most once a minute (mainnet and preview).
+// GNOT's USD price for display, tried at most once a minute. Development
+// copies only: no network of a published copy uses an outside price source,
+// since the app's Content-Security-Policy lets it reach the RPC nodes alone.
 async function refreshUsd() {
-  if (net.usd?.kind !== "coingecko" || Date.now() - state.usdAt < 60_000) return;
+  if (net.usd?.kind !== "coingecko" || Date.now() - state.usdTried < 60_000) return;
+  state.usdTried = Date.now();
   try {
     const r = await fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${net.usd.id}&vs_currencies=usd`, { cache: "no-store" });
     const p = (await r.json())?.[net.usd.id]?.usd;
-    if (typeof p === "number" && p > 0) { state.usdGnot = p; state.usdAt = Date.now(); }
+    if (typeof p === "number" && p > 0) state.usdGnot = p;
   } catch { /* keep the last price, or show GNOT */ }
 }
 
 async function refreshAll() {
+  // A network without Deloan has nothing to read.
+  if (!net.deployed) { render(); return; }
   await Promise.all([refreshMarkets(), refreshUsd()]);
   await refreshUser();
   if (route().name === "governance") await refreshGov();
@@ -176,6 +239,12 @@ async function refreshAll() {
 // ---------- helpers ----------
 
 const market = (id) => state.markets?.find((m) => String(m.id) === String(id));
+// The chain's time now, in seconds: its clock at the last markets read (a
+// market's `now`) plus the time since, so a browser clock that is off does
+// not move when withdrawals and liquidations reopen.
+const chainNow = (m) => Number.isSafeInteger(m?.now) && state.readAt
+  ? m.now + Math.floor((Date.now() - state.readAt) / 1000)
+  : Math.floor(Date.now() / 1000);
 const tokIcon = (t) => `<span class="tok tok-${{ GNOT: "GNOT", GNS: "GNS", TGNS: "GNS", TUSD: "USD" }[t.symbol] || "other"}" title="${esc(t.symbol)}">${esc(t.symbol.slice(0, 4))}</span>`;
 const priceLine = (m) => m.oracle.price
   ? `1 ${esc(m.collateral.symbol)} = ${price(m.oracle.price, m.loan.decimals, m.collateral.decimals)} ${esc(m.loan.symbol)}`
@@ -191,9 +260,21 @@ function spendable(t) {
 }
 
 function statusBadge(m) {
+  if (m.untrusted) return `<span class="badge bad" title="${esc(m.untrusted)}">Not verified</span>`;
   if (m.paused) return `<span class="badge bad">Paused</span>`;
   if (m.frozen) return `<span class="badge warn">Frozen</span>`;
   return `<span class="badge good">Active</span>`;
+}
+
+// Why actions are off right now, or "": figures that may be out of date, or a
+// node whose answers disagree with what this app pins (config.js).
+function blocked(m) {
+  if (state.failed.markets || (wallet.address && state.failed.user)) {
+    return "The figures on this page may be out of date: the latest read from the chain failed. Actions are off until a fresh read succeeds.";
+  }
+  if (state.trust) return `Actions are off: ${state.trust.replace(/\.$/, "")}.`;
+  if (m?.untrusted) return `Actions are off for this market: ${m.untrusted}.`;
+  return "";
 }
 
 function oracleBadge(m) {
@@ -210,7 +291,7 @@ function meter(used, cap, label, t) {
   const cls = share > 90 ? "bad" : share > 75 ? "warn" : "";
   return `<div class="meter-row">
     <div class="meter-label"><span>${label}</span><span class="num">${compact(u, t.decimals)} / ${compact(c, t.decimals)}</span></div>
-    <div class="meter ${cls}"><span style="width:${Math.min(share, 100)}%"></span></div>
+    <div class="meter ${cls}"><span data-pct="${Math.min(share, 100)}"></span></div>
   </div>`;
 }
 
@@ -270,19 +351,21 @@ function faucetCard() {
     <div><h3>Testnet: get tokens to try it</h3>
     <p class="muted">These tokens have no value. ${f.tokens.map((t) => `${esc(t.symbol)} ${esc(t.note)}`).join("; ")}.</p></div>
     <div class="faucet-actions">
-      ${f.gnot ? `<a class="btn" href="${esc(f.gnot)}" target="_blank" rel="noopener">Get GNOT ↗</a>` : ""}
+      ${f.gnot ? `<a class="btn" href="${esc(f.gnot)}" target="_blank" rel="noopener">GNOT from the gno.land faucet ↗</a>` : ""}
       ${f.tokens.map((t, i) => `<button class="btn btn-primary" data-act="faucet" data-i="${i}" ${ok ? "" : "disabled"}>Get ${units(t.amount, t.decimals, 0)} ${esc(t.symbol)}</button>`).join("")}
     </div>
-    <div class="note">${wallet.address ? "Each faucet gives once an hour per address." : "Connect a wallet to use the faucets."}</div>
+    <div class="note">${f.gnot ? "For GNOT, pick the Onyx faucet on that page. " : ""}${wallet.address
+      ? `Each faucet here gives once every ${esc(f.cooldown)} to each wallet account (not to contracts), and at most ${f.dailyDraws} times per UTC day for everyone together; when a day's draws run out it refuses until 00:00 UTC.`
+      : "Connect a wallet to use the faucets."}</div>
   </div>`;
 }
 
 const TABS = {
   supply:     { label: "Supply",   side: "loan",       func: "Supply" },
   withdraw:   { label: "Withdraw", side: "loan",       func: "Withdraw" },
-  borrow:     { label: "Borrow",   side: "loan",       func: "Borrow",             price: true },
+  borrow:     { label: "Borrow",   side: "loan",       func: "Borrow" },
   collateral: { label: "+ Collateral", side: "collateral", func: "SupplyCollateral", verb: "Add collateral" },
-  release:    { label: "− Collateral", side: "collateral", func: "WithdrawCollateral", price: true, verb: "Remove collateral" },
+  release:    { label: "− Collateral", side: "collateral", func: "WithdrawCollateral", verb: "Remove collateral" },
   repay:      { label: "Repay",    side: "loan",       func: "Repay" },
 };
 
@@ -295,7 +378,7 @@ function viewMarket(id) {
   const stats = `<div class="stats">
     <div class="stat"><div class="stat-label">Supplied</div><div class="stat-value">${compact(m.supplied, L.decimals)}</div><div class="stat-sub">${esc(L.symbol)}</div></div>
     <div class="stat"><div class="stat-label">Borrowed</div><div class="stat-value">${compact(m.borrowed, L.decimals)}</div><div class="stat-sub">${pct(m.utilization, 1)} utilized</div></div>
-    <div class="stat"><div class="stat-label">Supply APR</div><div class="stat-value" style="color:var(--good)">${pct(m.supplyApr)}</div><div class="stat-sub">paid to lenders</div></div>
+    <div class="stat"><div class="stat-label">Supply APR</div><div class="stat-value good">${pct(m.supplyApr)}</div><div class="stat-sub">paid to lenders</div></div>
     <div class="stat"><div class="stat-label">Borrow APR</div><div class="stat-value">${pct(m.borrowApr)}</div><div class="stat-sub">variable</div></div>
   </div>`;
 
@@ -308,9 +391,10 @@ function viewMarket(id) {
       <dt>Liquidation bonus</dt><dd>${pct(m.params.liquidationBonus, 0)}</dd>
       <dt>Available to borrow</dt><dd>${amt(m.available, L, 2)}</dd>
       <dt>Collateral posted</dt><dd>${amt(m.collateralTotal, C, 2)}</dd>
+      <dt>Smallest loan</dt><dd>${BigInt(m.params.minDebt ?? "0") > 0n ? amt(m.params.minDebt, L) : "No minimum"}</dd>
       <dt>Protocol share of fees</dt><dd>${pct(m.params.reserveFactor, 0)}</dd>
     </dl>
-    <div style="display:grid;gap:12px;margin-top:18px">
+    <div class="meters">
       ${meter(m.supplied, m.params.supplyCap, "Supply cap", L)}
       ${meter(m.borrowed, m.params.borrowCap, "Borrow cap", L)}
       ${meter(m.collateralTotal, m.params.collateralCap, "Collateral cap", C)}
@@ -331,14 +415,14 @@ function viewMarket(id) {
     posCard = `<div class="card card-pad">
       <div class="section-title"><h2>Your position</h2>${pos.liquidatable ? `<span class="badge bad">Liquidatable</span>` : ""}</div>
       <div class="health"><span class="health-value ${hfClass(hf)}">${hf === null ? "Safe" : ratio(hf)}</span><span class="muted">health factor</span></div>
-      <div class="health-bar"><i style="left:${mark}%"></i></div>
+      <div class="health-bar"><i data-pct="${mark}"></i></div>
       <div class="health-scale"><span>Liquidation below 1.00</span><span>Safer</span></div>
-      <dl class="kv" style="margin-top:16px">
+      <dl class="kv mt-16">
         <dt>Supplied</dt><dd>${amt(pos.supplied, L)}</dd>
         <dt>Collateral</dt><dd>${amt(pos.collateral, C)}</dd>
         <dt>Debt</dt><dd>${amt(pos.debt, L)}</dd>
-        <dt>Can still borrow</dt><dd>${pos.maxBorrow === null ? "–" : amt(pos.maxBorrow, L)}</dd>
-        <dt>Liquidation price</dt><dd>${pos.liquidationPrice ? `${price(pos.liquidationPrice, L.decimals, C.decimals)} ${esc(L.symbol)}` : "–"}</dd>
+        <dt>Can still borrow</dt><dd>${pos.maxBorrow === null ? "n/a" : amt(pos.maxBorrow, L)}</dd>
+        <dt>Liquidation price</dt><dd>${pos.liquidationPrice ? `${price(pos.liquidationPrice, L.decimals, C.decimals)} ${esc(L.symbol)}` : "n/a"}</dd>
       </dl>
     </div>`;
   }
@@ -366,7 +450,7 @@ function actionPanel(m, pos) {
       <div class="field-top"><span>${esc(a.limitLabel)}</span><span class="num">${amt(a.max, t)}</span></div>
       <div class="field-row">
         <input id="amount" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${esc(state.panel.text)}" aria-label="Amount in ${esc(t.symbol)}">
-        <button class="link-btn" data-act="max">MAX</button><span class="unit">${esc(t.symbol)}</span>
+        <button class="link-btn" data-act="max" ${a.blocked ? "disabled" : ""}>MAX</button><span class="unit">${esc(t.symbol)}</span>
       </div>
     </div>
     <div class="preview" id="preview">${a.preview}</div>
@@ -377,34 +461,25 @@ function actionPanel(m, pos) {
   </div>`;
 }
 
-// Everything the panel shows for a tab and typed amount.
+// Everything the panel shows for a tab and typed amount. The limits and the
+// contract's refusals live in plan.js (limit, check).
 function analyse(m, pos, tab, text) {
   const cfg = TABS[tab], t = m[cfg.side];
   const coll = BigInt(pos.collateral), debt = BigInt(pos.debt);
-  let max = 0n, limitLabel = "";
-  switch (tab) {
-    case "supply": max = spendable(t); limitLabel = "Wallet"; {
-      const room = BigInt(m.params.supplyCap) - BigInt(m.supplied);
-      if (room < max) { max = room > 0n ? room : 0n; limitLabel = "Up to the supply cap"; } } break;
-    case "withdraw": max = BigInt(pos.supplied); limitLabel = "Supplied"; {
-      if (BigInt(m.available) < max) { max = BigInt(m.available); limitLabel = "Available now"; } } break;
-    case "borrow": max = BigInt(pos.maxBorrow || "0"); limitLabel = "Can borrow"; break;
-    case "collateral": max = spendable(t); limitLabel = "Wallet"; {
-      const room = BigInt(m.params.collateralCap) - BigInt(m.collateralTotal);
-      if (room < max) { max = room > 0n ? room : 0n; limitLabel = "Up to the collateral cap"; } } break;
-    case "release": max = BigInt(pos.maxWithdrawCollateral || "0"); limitLabel = "Can remove"; break;
-    case "repay": max = debt < spendable(t) ? debt : spendable(t); limitLabel = debt < spendable(t) ? "Debt" : "Wallet"; break;
-  }
-  const out = { max, limitLabel, ok: false, error: "", preview: "", steps: "" };
+  const { max, label } = limit(tab, { market: m, position: pos, spendable: spendable(t) });
+  const now = chainNow(m);
+  // Lenders' withdrawals wait with liquidations after an unpause: the tab says
+  // until when before anything is typed.
+  const out = { max, limitLabel: label, ok: false, error: "", preview: "", steps: "",
+    blocked: blocked(m) || (tab === "withdraw" ? withdrawHold(m, now) : "") };
+  if (out.blocked) { out.error = out.blocked; return out; }
   if (!text) return out;
-  const amount = parseUnits(text, t.decimals);
-  if (amount === null) { out.error = "Enter a valid amount."; return out; }
+  const parsed = parseAmount(text, t.decimals);
+  if (parsed.error) { out.error = parsed.error; return out; }
+  const amount = parsed.value;
   if (amount === 0n) return out;
-  if (amount > max) { out.error = `More than ${limitLabel.toLowerCase()} (${units(max, t.decimals)} ${t.symbol}).`; return out; }
-  if (m.paused && !["repay", "collateral"].includes(tab)) { out.error = "This market is paused. Repaying and adding collateral still work."; return out; }
-  if (m.frozen && ["supply", "borrow"].includes(tab)) { out.error = "This market is frozen: no new supply or borrowing. Exits still work."; return out; }
-  if (cfg.price && m.oracle.status === "thin") { out.error = "The price pool is thinner than this market's floor, so borrowing and removing collateral wait until liquidity returns. Repaying and adding collateral still work."; return out; }
-  if (cfg.price && m.oracle.status !== "ok") { out.error = "The price feed is not settled right now, so borrowing and removing collateral wait. Try again shortly."; return out; }
+  out.error = check(tab, { market: m, position: pos, amount, max, label, token: t, now });
+  if (out.error) return out;
 
   let nColl = coll, nDebt = debt;
   if (tab === "borrow") nDebt = debt + amount;
@@ -413,8 +488,8 @@ function analyse(m, pos, tab, text) {
   if (tab === "release") nColl = coll - amount;
   if (["borrow", "repay", "collateral", "release"].includes(tab)) {
     const before = hfOf(m, coll, debt), after = hfOf(m, nColl, nDebt);
-    const f = (h) => h === null ? "Safe" : h === undefined ? "–" : ratio(h);
-    out.preview = `Health factor <b class="num">${f(before)}</b><span class="arrow">→</span><b class="num health-value ${hfClass(after ?? null)}" style="font-size:inherit">${f(after)}</b>`;
+    const f = (h) => h === null ? "Safe" : h === undefined ? "n/a" : ratio(h);
+    out.preview = `Health factor <b class="num">${f(before)}</b><span class="arrow">→</span><b class="num health-value inline ${hfClass(after ?? null)}">${f(after)}</b>`;
   } else if (tab === "supply") {
     out.preview = `You will earn about <b>${pct(m.supplyApr)}</b> a year, variable.`;
   } else {
@@ -429,27 +504,29 @@ function analyse(m, pos, tab, text) {
 
 function buildPlan(m, pos, tab, amount) {
   const cfg = TABS[tab];
-  const ctx = { realm: net.realm, realmAddress: state.admin.realmAddress, market: m, wallet: { tokens: state.tokens }, amount };
+  const ctx = { realm: net.realm, realmAddress: SPENDER, market: m, wallet: { tokens: state.tokens }, amount };
   // "Everything" requests: let the realm settle the exact figure.
   if (tab === "withdraw" && amount === BigInt(pos.supplied)) { ctx.amount = ALL; ctx.unwrap = amount; }
-  if (tab === "repay" && amount >= BigInt(pos.debt)) {
-    // Fees accrue until the block lands; offer a hair more. Repay pulls only what is owed.
-    ctx.amount = amount + amount / 2000n + 10n;
-  }
-  return plan(cfg.func, ctx);
+  const all = tab === "repay" && amount >= BigInt(pos.debt);
+  if (all) ctx.amount = repayOffer(amount, BigInt(pos.debt), spendable(m.loan));
+  const p = plan(cfg.func, ctx);
+  if (all) p.steps.find((s) => s.kind === "call").all = true;
+  return p;
 }
 
 const stepText = (m) => (s) => {
-  const t = { Supply: m.loan, Withdraw: m.loan, Borrow: m.loan, Repay: m.loan, SupplyCollateral: m.collateral, WithdrawCollateral: m.collateral };
+  const t = { Supply: m.loan, Withdraw: m.loan, Borrow: m.loan, Repay: m.loan, Liquidate: m.loan, SupplyCollateral: m.collateral, WithdrawCollateral: m.collateral };
   switch (s.kind) {
     case "wrap": return `<li>Wrap ${units(s.amount, 6)} GNOT</li>`;
     case "approve": return `<li>Allow the market to take ${units(s.amount, s.token.decimals)} ${esc(s.token.symbol)}</li>`;
     case "unwrap": return `<li>Unwrap ${units(s.amount, 6)} GNOT back to your wallet</li>`;
     default: {
       const tok = t[s.func];
+      const shown = `${units(s.amount, tok.decimals)} ${esc(tok.symbol)}`;
+      if (s.all) return `<li>Repay the whole loan, offering up to ${shown}: only what is owed is taken</li>`;
+      if (s.func === "Liquidate") return `<li>Repay up to ${shown} of the loan and receive collateral</li>`;
       const label = { Supply: "Supply", Withdraw: "Withdraw", Borrow: "Borrow", Repay: "Repay", SupplyCollateral: "Add as collateral", WithdrawCollateral: "Remove collateral" }[s.func] || s.func;
-      const shown = s.amount >= ALL ? "everything" : `${units(s.amount, tok.decimals)} ${esc(tok.symbol)}`;
-      return `<li>${label} ${shown}</li>`;
+      return `<li>${label} ${s.amount >= ALL ? "everything" : shown}</li>`;
     }
   }
 };
@@ -458,50 +535,121 @@ function viewLiquidations() {
   if (!state.markets) return loading();
   const blocks = state.markets.map((m) => {
     const l = state.liq[m.id];
+    const off = blocked(m);
+    // Just unpaused: the realm lists no one until liquidations reopen.
+    const hold = liquidationHold(m, chainNow(m));
     let body;
     if (!l) body = loading(2);
     else if (l.error) body = `<div class="empty">Could not load: ${esc(l.error)}</div>`;
     else if (m.paused) body = `<div class="empty">Market paused: liquidations wait until it resumes.</div>`;
+    else if (hold) body = `<div class="empty">${esc(hold)}</div>`;
     else if (l.oracle !== "ok") body = `<div class="empty">Price feed paused: liquidations wait for a settled price.</div>`;
-    else if (!l.items.length) body = `<div class="empty">No position can be liquidated right now.</div>`;
-    else body = `<div class="table-wrap"><table><thead><tr><th>Borrower</th><th class="r">Debt</th><th class="r">Collateral</th><th class="r">Health</th><th></th></tr></thead><tbody>
-      ${l.items.map((i) => `<tr><td class="mono">${esc(short(i.account))}</td><td class="r">${amt(i.debt, m.loan, 2)}</td><td class="r">${amt(i.collateral, m.collateral, 2)}</td>
-      <td class="r"><span class="badge bad">${ratio(i.healthFactor)}</span></td>
-      <td class="r"><button class="btn btn-sm btn-primary" data-act="liquidate" data-market="${m.id}" data-account="${esc(i.account)}" data-debt="${esc(i.debt)}" ${wallet.address ? "" : "disabled"}>Liquidate</button></td></tr>`).join("")}
+    else if (!l.items.length) body = `<div class="empty">No position can be liquidated right now${l.next ? " among the borrowers scanned so far" : ""}.</div>`;
+    else body = `${off ? `<p class="note card-pad pt-0">${esc(off)}</p>` : ""}<div class="table-wrap"><table><thead><tr><th>Borrower</th><th class="r">Debt</th><th class="r">Collateral</th><th class="r">Health</th><th></th></tr></thead><tbody>
+      ${l.items.map((i) => liqRow(m, i, off)).join("")}
       </tbody></table></div>`;
-    return `<div class="card"><div class="card-pad section-title" style="margin:0"><h2>${title(m)}</h2>
-      <span class="muted">Bonus ${pct(m.params.liquidationBonus, 0)}</span></div>${body}</div>`;
+    // The scan stops after LIQ_MAX_PAGES pages; the rest is one click away.
+    const more = l && !l.error && l.next ? `<div class="card-pad scan-more"><span class="muted">${l.pages} pages of borrowers scanned; more remain.${l.moreError ? ` Could not read further: ${esc(l.moreError)}.` : ""}</span>
+      <button class="btn btn-sm" data-act="liq-more" data-market="${m.id}" ${state.busy ? "disabled" : ""}>Scan further</button></div>` : "";
+    return `<div class="card"><div class="card-pad section-title m-0"><h2>${title(m)}</h2>
+      <span class="muted">Bonus ${pct(m.params.liquidationBonus, 0)}</span></div>${body}${more}</div>`;
   }).join("");
   return `<div class="page-head"><div><h1>Liquidations</h1>
     <p>Anyone can repay part of an unhealthy loan and receive the borrower's collateral plus a bonus. This keeps lenders whole; no single operator is relied on.</p></div>
     <button class="btn" data-act="reload-liq">Refresh</button></div><div class="stack">${blocks}</div>`;
 }
 
+function liqRow(m, i, off) {
+  const open = state.liqSel?.market === m.id && state.liqSel.account === i.account;
+  const can = wallet.address && !wallet.wrongNetwork && !off;
+  return `<tr><td class="mono">${esc(short(i.account))}</td><td class="r">${amt(i.debt, m.loan, 2)}</td><td class="r">${amt(i.collateral, m.collateral, 2)}</td>
+    <td class="r"><span class="badge bad">${ratio(i.healthFactor)}</span></td>
+    <td class="r"><button class="btn btn-sm${open ? "" : " btn-primary"}" data-act="${open ? "liq-close" : "liq-open"}" data-market="${m.id}" data-account="${esc(i.account)}" ${can || open ? "" : "disabled"}>${open ? "Close" : "Liquidate"}</button></td></tr>
+    ${open ? `<tr class="liq-form-row"><td colspan="5">${liqForm(m, i)}</td></tr>` : ""}`;
+}
+
+// The liquidator picks how much of the loan to repay. It starts at the most
+// the market takes in one liquidation (the close factor's share of the debt at
+// health 0.95 or more, all of it below), capped by the wallet; only that
+// amount is wrapped and approved, and the market never takes more.
+function liqForm(m, i) {
+  const L = m.loan, C = m.collateral;
+  const a = liqAnalyse(m, i, state.liqSel.text);
+  const full = BigInt(i.healthFactor) < FULL_LIQUIDATION_HF;
+  return `<div class="liq-form">
+    <div class="field">
+      <div class="field-top"><span>${full ? "Up to the whole debt (health below 0.95)" : `Up to ${pct(m.params.closeFactor, 0)} of the debt (health 0.95 or more)`}</span><span class="num">${amt(a.cap, L)}</span></div>
+      <div class="field-row">
+        <input id="liq-amount" inputmode="decimal" autocomplete="off" placeholder="0.00" value="${esc(state.liqSel.text)}" aria-label="Amount of the loan to repay, in ${esc(L.symbol)}">
+        <button class="link-btn" data-act="liq-max">MAX</button><span class="unit">${esc(L.symbol)}</span>
+      </div>
+    </div>
+    <div class="preview">${a.seize === null ? "" : `You receive about <b>${amt(a.seize, C)}</b>, the ${pct(m.params.liquidationBonus, 0)} bonus included.`}</div>
+    ${a.steps}
+    <button class="btn btn-primary btn-block" data-act="liq-submit" ${a.ok && !state.busy ? "" : "disabled"}>${state.busy ? "Waiting for wallet…" : "Liquidate"}</button>
+    <div class="error">${esc(a.error)}</div>
+    <p class="note">You have ${amt(spendable(L), L)} to repay with${L.wrapsNative ? `, after keeping ${units(GAS_RESERVE, 6)} GNOT for fees` : ""}.</p>
+  </div>`;
+}
+
+function liqAnalyse(m, i, text) {
+  const L = m.loan;
+  const out = { cap: liquidationMax(m, i), seize: null, steps: "", ok: false, error: blocked(m) || liquidationHold(m, chainNow(m)) };
+  if (!out.error && (!wallet.address || wallet.wrongNetwork)) out.error = `Connect a wallet on ${net.chainId} first.`;
+  if (out.error) return out;
+  if (!String(text).trim()) {
+    out.error = spendable(L) > 0n ? "" : checkLiquidation(m, i, 0n, 0n);
+    return out;
+  }
+  const parsed = parseAmount(text, L.decimals);
+  if (parsed.error) { out.error = parsed.error; return out; }
+  out.error = checkLiquidation(m, i, parsed.value, spendable(L));
+  if (out.error) return out;
+  out.seize = liquidationSeize(m, i, parsed.value);
+  out.plan = plan("Liquidate", { realm: net.realm, realmAddress: SPENDER, market: m, wallet: { tokens: state.tokens }, amount: parsed.value, args: [i.account] });
+  out.steps = `<div class="steps">One approval in your wallet will:<ol>${out.plan.steps.map(stepText(m)).join("")}</ol></div>`;
+  out.ok = true;
+  return out;
+}
+
+// The borrower a liquidation form is open for, if it is still listed.
+function liqSelected() {
+  const sel = state.liqSel, m = sel && market(sel.market);
+  const i = m && state.liq[m.id]?.items?.find((x) => x.account === sel.account);
+  return i ? { m, i } : null;
+}
+
+// One queued change (trust.js checkAdmin): one the node sent malformed is
+// said to be, and nothing of it is shown.
+const queueRow = (x) => x.malformed
+  ? `<tr><td>${x.id === null ? "?" : esc(x.id)}</td><td colspan="3"><span class="badge bad">Unreadable</span> <span class="muted">The node sent a queued change this app cannot read (${esc(x.malformed)}).</span></td></tr>`
+  : `<tr><td>${esc(x.id)}</td><td><b>${esc(x.kind)}</b><div class="muted">${esc(x.summary)}</div></td><td>${when(x.eta)}<div class="muted">${countdown(x.eta)}</div></td><td class="muted">${when(x.expires)}</td></tr>`;
+
 function viewGovernance() {
   const a = state.admin;
   if (!a || !state.markets) return loading();
   const q = a.queue.length ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Change</th><th>Executable</th><th>Expires</th></tr></thead><tbody>
-    ${a.queue.map((x) => `<tr><td>${x.id}</td><td><b>${esc(x.kind)}</b><div class="muted">${esc(x.summary)}</div></td><td>${when(x.eta)}<div class="muted">${countdown(x.eta)}</div></td><td class="muted">${when(x.expires)}</td></tr>`).join("")}
+    ${a.queue.map(queueRow).join("")}
     </tbody></table></div>` : `<div class="empty">Nothing queued. Any change will appear here at least ${duration(a.delay)} before it can take effect.</div>`;
   const params = `<div class="table-wrap"><table><thead><tr><th>Market</th><th class="r">Borrow limit</th><th class="r">Liquidation</th><th class="r">Bonus</th><th class="r">Borrow cap</th><th class="r">Price window</th></tr></thead><tbody>
     ${state.markets.map((m) => `<tr><td>${title(m)}</td><td class="r">${pct(m.params.maxLtv, 0)}</td><td class="r">${pct(m.params.lltv, 0)}</td><td class="r">${pct(m.params.liquidationBonus, 0)}</td><td class="r">${compact(m.params.borrowCap, m.loan.decimals)} ${esc(m.loan.symbol)}</td><td class="r">${Math.round(m.oracle.window / 60)} min</td></tr>`).join("")}
     </tbody></table></div>`;
   const head = `<div class="page-head"><div><h1>Governance</h1>
-    <p>Every change to the markets is queued in public and waits at least ${duration(a.delay)}, so you can see it coming and leave. The guardian can only pause or freeze; nobody can move your funds.</p></div></div>`;
+    <p>Every change to the markets is queued in public and waits at least ${duration(a.delay)}, so you can see it coming and leave. The guardian can only pause, freeze or cancel a queued change; nobody can move your funds.</p></div></div>`;
   const body = `<div class="grid-2">
-      <div class="card card-pad"><h2>Roles</h2><dl class="kv" style="margin-top:12px">
-        <dt>Owner</dt><dd class="mono">${a.owner === state.gov?.cfg?.address ? "Governance vote" : esc(short(a.owner))}</dd>
+      <div class="card card-pad"><h2>Roles</h2><dl class="kv mt-12">
+        <dt>Owner</dt><dd class="mono">${GOV_ADDRESS && a.owner === GOV_ADDRESS ? "Governance vote" : esc(short(a.owner))}</dd>
         <dt>Guardian</dt><dd class="mono">${esc(short(a.guardian))}</dd>
         <dt>Change delay</dt><dd>${duration(a.delay)}</dd>
         <dt>Market contract</dt><dd class="mono">${esc(short(a.realmAddress))}</dd></dl></div>
-      <div class="card card-pad"><h2>What each role can do</h2><dl class="kv" style="margin-top:12px">
+      <div class="card card-pad"><h2>What each role can do</h2><dl class="kv mt-12">
         <dt>Guardian</dt><dd>Pause, freeze, veto a queued change</dd>
-        <dt>Owner</dt><dd>Queue changes, lift a pause</dd>
+        <dt>Owner</dt><dd>Queue and carry out changes, lift a pause</dd>
         <dt>Anyone</dt><dd>Liquidate, read every rule on chain</dd></dl></div>
     </div>
-    <div class="stack" style="margin-top:16px"><div class="card"><div class="card-pad"><h2>Queued changes</h2></div>${q}</div>
+    <div class="stack mt-16"><div class="card"><div class="card-pad"><h2>Queued changes</h2></div>${q}</div>
     <div class="card"><div class="card-pad"><h2>Risk parameters</h2></div>${params}</div></div>`;
-  return net.gov ? `${viewDao()}<h2 style="margin:32px 0 12px">Timelock and roles</h2>${body}` : head + body;
+  return net.gov ? `${viewDao()}<h2 class="h-32">Timelock and roles</h2>${body}` : head + body;
 }
 
 function duration(sec) {
@@ -552,17 +700,17 @@ function describe(p) {
     const m = market(a.market);
     const rows = PARAM_FIELDS.filter(([k]) => !m || String(m.params[k]) !== String(a.params[k])).map(([k, label, kind]) =>
       `<li>${label}: ${m ? `${fieldDisplay(k, kind, m.params[k], m)} → ` : ""}<b>${fieldDisplay(k, kind, a.params[k], m)}</b></li>`);
-    return `<div class="muted">${m ? title(m) : `Market ${a.market}`}</div>${rows.length ? `<ul class="diff">${rows.join("")}</ul>` : `<div class="muted">No change from today.</div>`}`;
+    return `<div class="muted">${m ? title(m) : `Market ${esc(a.market)}`}</div>${rows.length ? `<ul class="diff">${rows.join("")}</ul>` : `<div class="muted">No change from today.</div>`}`;
   }
   if (p.kind === "list") {
     const pr = a.params;
     return `<div>Borrow <b>${shortKey(a.loan)}</b> against <b>${shortKey(a.collateral)}</b></div>
       <div class="muted">Borrow limit ${pctOf(pr.maxLtv)}%, liquidation at ${pctOf(pr.lltv)}%, penalty ${pctOf(pr.liquidationBonus)}%, price averaged over ${Math.round(a.window / 60)} min.</div>
-      <div class="mono faint" style="font-size:12px;overflow-wrap:anywhere">${esc(a.pool)}</div>`;
+      <div class="mono faint path">${esc(a.pool)}</div>`;
   }
   if (["freeze", "unfreeze", "unpause", "oracle", "fee"].includes(p.kind)) {
     const m = market(a.market);
-    return `<div class="muted">${m ? title(m) : `Market ${a.market}`}</div>`;
+    return `<div class="muted">${m ? title(m) : `Market ${esc(a.market)}`}</div>`;
   }
   if (p.kind === "weights") return `<div>NFTs <b>${Number(a.nftBps) / 100}%</b>, token <b>${100 - Number(a.nftBps) / 100}%</b></div>`;
   if (p.kind === "rules") return `<div>Quorum ${Number(a.quorumBps) / 100}%, voting ${duration(a.votingPeriod)}</div>`;
@@ -573,7 +721,16 @@ function describe(p) {
 
 const STATUS_BADGE = { voting: "accent", passed: "good", executed: "good", rejected: "bad", expired: "" };
 
+// Governance actions are off while a node's governance answers disagree with
+// what this app pins (state.gov.trust), as are all actions while one is sent.
+const govOff = () => state.busy || !!state.gov?.trust;
+
 function proposalCard(p) {
+  // trust.js checkProposal: one the node sent malformed is said to be, not shown.
+  if (p.malformed) {
+    return `<div class="card card-pad proposal"><div class="section-title m-0"><div><span class="muted">#${p.id === null ? "?" : esc(p.id)}</span><h3>Unreadable proposal</h3></div><span class="badge bad">Unreadable</span></div>
+      <p class="note">The node sent a proposal this app cannot read (${esc(p.malformed)}), so it is not shown.</p></div>`;
+  }
   const g = state.gov, c = g.cfg;
   const sc = Number(p.weighted.scale);
   const y = (Number(p.weighted.yes) / sc) * 100, n = (Number(p.weighted.no) / sc) * 100, ab = (Number(p.weighted.abstain) / sc) * 100;
@@ -581,6 +738,7 @@ function proposalCard(p) {
   const nftW = Number(p.nftBps) / 100;
   const side = (label, v, of, fmt) => `<div><span class="muted">${label}</span> yes ${fmt(v.yes)}, no ${fmt(v.no)}, abstain ${fmt(v.abstain)} <span class="faint">of ${fmt(of)}</span></div>`;
   const toks = (v) => units(v, c.tokenDecimals, 0);
+  const id = esc(p.id);
 
   let action = "";
   const now = Math.floor(Date.now() / 1000);
@@ -588,29 +746,29 @@ function proposalCard(p) {
     const v = p.voter;
     if (v.voted && !(v.nfts > 0 || BigInt(v.tokens) > 0n)) action = `<div class="note">Your vote is in.</div>`;
     else if (v.nfts > 0 || BigInt(v.tokens) > 0n) {
-      action = `<div class="vote-row"><span class="muted">You vote with ${v.nfts ? `${v.nfts} NFT${v.nfts === 1 ? "" : "s"}` : ""}${v.nfts && BigInt(v.tokens) > 0n ? " and " : ""}${BigInt(v.tokens) > 0n ? `${toks(v.tokens)} ${esc(c.tokenSymbol)}` : ""}</span>
-        <span class="vote-btns">${["yes", "no", "abstain"].map((ch) => `<button class="btn btn-sm${ch === "yes" ? " btn-primary" : ""}" data-act="gov-vote" data-id="${p.id}" data-choice="${ch}" ${state.busy ? "disabled" : ""}>${ch[0].toUpperCase() + ch.slice(1)}</button>`).join("")}</span></div>`;
+      action = `<div class="vote-row"><span class="muted">You vote with ${v.nfts ? `${esc(v.nfts)} NFT${v.nfts === 1 ? "" : "s"}` : ""}${v.nfts && BigInt(v.tokens) > 0n ? " and " : ""}${BigInt(v.tokens) > 0n ? `${toks(v.tokens)} ${esc(c.tokenSymbol)}` : ""}</span>
+        <span class="vote-btns">${["yes", "no", "abstain"].map((ch) => `<button class="btn btn-sm${ch === "yes" ? " btn-primary" : ""}" data-act="gov-vote" data-id="${id}" data-choice="${ch}" ${govOff() ? "disabled" : ""}>${ch[0].toUpperCase() + ch.slice(1)}</button>`).join("")}</span></div>`;
     } else action = `<div class="note">You have no vote on this one: only NFTs and locks that existed when it opened count.</div>`;
   } else if (p.status === "passed") {
-    action = `<div class="vote-row"><span class="muted">Passed. Anyone can carry it out.</span><button class="btn btn-sm btn-primary" data-act="gov-execute" data-id="${p.id}" ${wallet.address ? "" : "disabled"}>Execute</button></div>`;
+    action = `<div class="vote-row"><span class="muted">Passed. Anyone can carry it out.</span><button class="btn btn-sm btn-primary" data-act="gov-execute" data-id="${id}" ${wallet.address && !govOff() ? "" : "disabled"}>Execute</button></div>`;
   } else if (p.status === "executed") {
     const m = p.result.match(/markets action (\d+)/);
-    const queued = m && state.admin?.queue.find((x) => String(x.id) === m[1]);
+    const queued = m && state.admin?.queue.find((x) => !x.malformed && String(x.id) === m[1]);
     if (queued) {
       action = Number(queued.eta) <= now
-        ? `<div class="vote-row"><span class="muted">Waited out the timelock.</span><button class="btn btn-sm btn-primary" data-act="gov-apply" data-aid="${m[1]}" ${wallet.address ? "" : "disabled"}>Apply now</button></div>`
+        ? `<div class="vote-row"><span class="muted">Waited out the timelock.</span><button class="btn btn-sm btn-primary" data-act="gov-apply" data-aid="${m[1]}" ${wallet.address && !govOff() ? "" : "disabled"}>Apply now</button></div>`
         : `<div class="note">In the timelock: applies from ${when(queued.eta)} (${countdown(queued.eta)}).</div>`;
     } else action = `<div class="note">${esc(p.result)}${m ? ", and applied" : ""}.</div>`;
   }
 
   return `<div class="card card-pad proposal">
-    <div class="section-title" style="margin:0"><div><span class="muted">#${p.id} ${esc(KIND_LABEL[p.kind] || p.kind)}${p.super ? ", needs two thirds" : ""}</span><h3>${esc(p.title)}</h3></div>
-      <span class="badge ${STATUS_BADGE[p.status] ?? ""}">${p.status === "voting" ? `Voting, ${countdown(p.end).replace("in ", "")} left` : p.status[0].toUpperCase() + p.status.slice(1)}</span></div>
+    <div class="section-title m-0"><div><span class="muted">#${id} ${esc(KIND_LABEL[p.kind] || p.kind)}${p.super ? ", needs two thirds" : ""}</span><h3>${esc(p.title)}</h3></div>
+      <span class="badge ${STATUS_BADGE[p.status] ?? ""}">${p.status === "voting" ? `Voting, ${countdown(p.end).replace("in ", "")} left` : esc(p.status[0].toUpperCase() + p.status.slice(1))}</span></div>
     <div class="proposal-what">${describe(p)}</div>
-    <div class="vote-bar" title="Share of all voting power that existed when the vote opened"><span class="y" style="width:${y}%"></span><span class="n" style="width:${n}%"></span><span class="a" style="width:${ab}%"></span><i style="left:${Math.min(q, 100)}%"></i></div>
+    <div class="vote-bar" title="Share of all voting power that existed when the vote opened"><span class="y" data-pct="${y}"></span><span class="n" data-pct="${n}"></span><span class="a" data-pct="${ab}"></span><i data-pct="${Math.min(q, 100)}"></i></div>
     <div class="vote-legend"><span><i class="y"></i>Yes ${y.toFixed(1)}%</span><span><i class="n"></i>No ${n.toFixed(1)}%</span><span><i class="a"></i>Abstain ${ab.toFixed(1)}%</span><span class="faint">quorum ${q}% turnout</span></div>
     <div class="vote-sides">
-      ${side(`NFTs (${nftW}%)`, p.nft, p.nftSupply, (x) => String(x))}
+      ${side(`NFTs (${nftW}%)`, p.nft, p.nftSupply, (x) => esc(x))}
       ${side(`${esc(c.tokenSymbol)} (${100 - nftW}%)`, p.tok, p.tokLocked, toks)}
     </div>
     ${action}
@@ -626,19 +784,20 @@ function powerCard() {
   const lockedUntil = Number(v.until) > now ? Number(v.until) : 0;
   const amount = parseUnits(state.form.lockAmt || "", dec);
   const canLock = amount !== null && amount > 0n && amount <= g.bal;
+  const claimable = g.holder?.claimable ? esc(g.holder.claimable) : "";
   return `<div class="card card-pad"><h2>Your voting power</h2>
-    <div class="stats" style="margin:12px 0">
-      ${stat("Founding NFTs", v.nfts, g.holder?.claimable ? `${g.holder.claimable} free to claim` : "one vote each")}
+    <div class="stats in-card">
+      ${stat("Founding NFTs", esc(v.nfts), claimable ? `${claimable} free to claim` : "one vote each")}
       ${stat(`${sym} locked`, units(v.locked, dec, 2), lockedUntil ? `locked until ${when(lockedUntil)}` : "votes on new proposals")}
       ${stat(`${sym} in wallet`, units(g.bal, dec, 2), "lock it to vote")}
       ${stat("Can propose", v.canPropose ? "Yes" : "No", v.canPropose ? "with an NFT or locked tokens" : `needs an NFT or ${units(c.proposalTokens, dec, 0)} ${sym} locked`)}
     </div>
     <div class="power-actions">
-      ${g.holder?.claimable ? `<button class="btn btn-primary" data-act="gov-claim" data-n="${g.holder.claimable}">Claim ${g.holder.claimable} NFT${g.holder.claimable === 1 ? "" : "s"}</button>` : ""}
+      ${claimable ? `<button class="btn btn-primary" data-act="gov-claim" data-n="${claimable}" ${govOff() ? "disabled" : ""}>Claim ${claimable} NFT${g.holder.claimable === 1 ? "" : "s"}</button>` : ""}
       <div class="field lock-field"><div class="field-row"><input id="lock-amt" data-bind="lockAmt" inputmode="decimal" placeholder="0" value="${esc(state.form.lockAmt || "")}"><span class="unit">${sym}</span>
         <button class="link-btn" data-act="gov-lock-max">Max</button></div></div>
-      <button class="btn" data-act="gov-lock" ${canLock && !state.busy ? "" : "disabled"}>Lock</button>
-      ${BigInt(v.locked) > 0n ? `<button class="btn" data-act="gov-unlock" ${lockedUntil || state.busy ? "disabled" : ""}>Unlock all</button>` : ""}
+      <button class="btn" data-act="gov-lock" ${canLock && !govOff() ? "" : "disabled"}>Lock</button>
+      ${BigInt(v.locked) > 0n ? `<button class="btn" data-act="gov-unlock" ${lockedUntil || govOff() ? "disabled" : ""}>Unlock all</button>` : ""}
     </div>
     <p class="note">${g.holder && !g.holder.sealed ? "NFTs start voting once the founders list is sealed. " : ""}NFTs and locked tokens vote only on proposals opened after they were minted or locked; adding to a lock restarts its clock. Tokens that voted stay locked until that vote closes. One open proposal per person.</p>
   </div>`;
@@ -684,7 +843,7 @@ function proposeForm() {
     </div>
     ${["params", "list"].includes(f.pkind) ? `<p class="note">Hard limits no vote can pass: liquidation threshold at most 80%, penalty between 2% and 15%, and the threshold may fall at most 5 points per change.</p>` : ""}
     <div class="vote-row"><span class="${check.error ? "bad-text" : "muted"}">${check.error ? esc(check.error) : `Opens a ${duration(g.cfg.votingPeriod)} vote.`}</span>
-      <button class="btn btn-primary" data-act="gov-propose" ${check.error || state.busy ? "disabled" : ""}>Propose</button></div>
+      <button class="btn btn-primary" data-act="gov-propose" ${check.error || govOff() ? "disabled" : ""}>Propose</button></div>
   </div>`;
 }
 
@@ -752,12 +911,13 @@ function viewDao() {
   const props = g.props.length ? g.props.map(proposalCard).join("") : `<div class="card empty">No proposals yet. Anyone with a Founding NFT, or ${units(c.proposalTokens, c.tokenDecimals, 0)} ${esc(c.tokenSymbol)} locked, can open one.</div>`;
   return `<div class="page-head"><div><h1>Governance</h1>
     <p>Holders decide what Deloan lists, its risk limits and its liquidation penalty. Founding Member NFTs carry ${nftPct}% of every decision and locked ${esc(c.tokenSymbol)} ${100 - nftPct}%. A vote lasts ${duration(c.votingPeriod)} and needs ${Number(c.quorumBps) / 100}% turnout; a passed change then waits in the public timelock before it applies.</p></div></div>
+    ${g.trust ? `<div class="banner in-page">Governance actions are off: ${esc(g.trust)}.</div>` : ""}
     <div class="grid-2 gov-top">${powerCard()}${proposeForm() || `<div class="card card-pad"><h2>How a decision is made</h2><div class="explain">
       <p><b>1. Propose.</b> Anyone holding a Founding NFT or enough locked ${esc(c.tokenSymbol)} opens a proposal.</p>
       <p><b>2. Vote.</b> NFTs and locked tokens that existed when it opened vote yes, no or abstain. Each counts once.</p>
       <p><b>3. Count.</b> Each side's share of its voting power, weighted ${nftPct}/${100 - nftPct}; the token side counts at least 10% of the supply, so a small lock cannot speak for it. Yes must beat no, with ${Number(c.quorumBps) / 100}% turnout. Rule changes need two thirds and a majority on both sides.</p>
       <p><b>4. Apply.</b> Anyone executes it; risk changes wait out the timelock in public first.</p></div></div>`}</div>
-    <h2 style="margin:28px 0 12px">Proposals</h2>
+    <h2 class="h-28">Proposals</h2>
     <div class="stack">${props}</div>`;
 }
 
@@ -765,7 +925,7 @@ function viewDao() {
 
 // Whole loan tokens per whole collateral token at a market's oracle price.
 // Pool liquidity is a raw on-chain number with no unit; show it compactly, e.g. 2.42e15.
-const liqNum = (x) => { const n = Number(x); return n >= 1e6 ? n.toExponential(2).replace("e+", "e") : String(x); };
+const liqNum = (x) => { const n = Number(x); return n >= 1e6 ? n.toExponential(2).replace("e+", "e") : esc(x); };
 const priceNum = (m) => m.oracle.price ? Number(BigInt(m.oracle.price)) / 1e36 * 10 ** (m.collateral.decimals - m.loan.decimals) : null;
 const sym = (t) => t.wrapsNative ? "GNOT" : t.symbol;
 const wholes = (v, t) => Number(BigInt(v)) / 10 ** t.decimals;
@@ -818,8 +978,8 @@ function viewDashboard() {
   const head = `<div class="page-head"><div><h1>Dashboard</h1>
     <p>Your money in Deloan at a glance. ${usdNote(v)}</p></div></div>`;
   if (!wallet.address) {
-    return `${head}<h2 style="margin:0 0 12px">Protocol</h2>${proto}<div class="card empty">Connect your wallet to see your net worth, positions and badges.
-      <div style="margin-top:12px"><button class="btn btn-primary" data-act="connect">Connect wallet</button></div></div>`;
+    return `${head}<h2 class="h-0">Protocol</h2>${proto}<div class="card empty">Connect your wallet to see your net worth, positions and badges.
+      <div class="mt-12"><button class="btn btn-primary" data-act="connect">Connect wallet</button></div></div>`;
   }
 
   // Wallet: every market token, with native GNOT folded into the wrapped one.
@@ -859,9 +1019,9 @@ function viewDashboard() {
   const s = state.season;
   if (net.season && s && !s.error) {
     const got = new Set((state.holder?.awards || []).map((a) => a.badge));
-    badges = `<div class="card"><div class="card-pad section-title" style="margin:0"><h2>Badges earned</h2><a class="muted" href="#/season">Season →</a></div>
-      <div class="card-pad" style="padding-top:0"><div class="badge-row">${s.badges.map((b) => `<span class="badge${got.has(b.id) ? " good" : ""}" title="${esc(b.how)}">${BADGE_ICON[b.id] || "★"} ${esc(b.name)}</span>`).join("")}</div>
-      <p class="note">${got.size} of ${s.badges.length} badges: <b>${s.mints[got.size]}</b> free mint${s.mints[got.size] === 1 ? "" : "s"} of the Founding Member NFT.</p></div></div>`;
+    badges = `<div class="card"><div class="card-pad section-title m-0"><h2>Badges earned</h2><a class="muted" href="#/season">Season →</a></div>
+      <div class="card-pad pt-0"><div class="badge-row">${s.badges.map((b) => `<span class="badge${got.has(b.id) ? " good" : ""}" title="${esc(b.how)}">${BADGE_ICON[b.id] || "★"} ${esc(b.name)}</span>`).join("")}</div>
+      <p class="note">${got.size} of ${s.badges.length} badges: <b>${esc(s.mints[got.size])}</b> free mint${s.mints[got.size] === 1 ? "" : "s"} of the Founding Member NFT.</p></div></div>`;
   }
 
   return `${head}${mine}
@@ -870,7 +1030,7 @@ function viewDashboard() {
       ${badges ? `<div class="grid-2"><div class="card"><div class="card-pad"><h2>Wallet</h2></div>${walletTable}</div>${badges}</div>`
         : `<div class="card"><div class="card-pad"><h2>Wallet</h2></div>${walletTable}</div>`}
     </div>
-    <h2 style="margin:24px 0 12px">Protocol</h2>${proto}`;
+    <h2 class="h-24">Protocol</h2>${proto}`;
 }
 
 // Ticks to a percentage move: price = 1.0001^tick.
@@ -902,8 +1062,8 @@ function viewOracle() {
     const limit = tickPct(o.maxDeviation);
     const n = (x) => x.toLocaleString("en-US", { maximumFractionDigits: 4 });
     const both = (x) => x == null ? "n/a" : `1 ${esc(sym(m.collateral))} = ${n(x)} ${esc(sym(m.loan))}<div class="muted">1 ${esc(sym(m.loan))} = ${n(1 / x)} ${esc(sym(m.collateral))}</div>`;
-    return `<div class="card"><div class="card-pad section-title" style="margin:0"><h2>${esc(sym(m.collateral))} / ${esc(sym(m.loan))}</h2>${oracleBadge(m)}</div>
-      <div class="card-pad" style="padding-top:0"><dl class="kv">
+    return `<div class="card"><div class="card-pad section-title m-0"><h2>${esc(sym(m.collateral))} / ${esc(sym(m.loan))}</h2>${oracleBadge(m)}</div>
+      <div class="card-pad pt-0"><dl class="kv">
         <dt>Oracle price<div class="faint">${Math.round(o.window / 60)}-minute average, used for liquidations</div></dt><dd><b>${both(pn)}</b></dd>
         <dt>Live pool price</dt><dd>${both(spot)}</dd>
         <dt>Gap, live vs average<div class="faint">new loans pause above ${limit.toFixed(2)}%</div></dt><dd>${gap == null ? "n/a" : gap > limit ? `<span class="badge bad">${gap.toFixed(2)}%</span>` : `${gap.toFixed(2)}%`}</dd>
@@ -911,24 +1071,24 @@ function viewOracle() {
         ${o.reason ? `<dt>Why paused</dt><dd>${esc(o.reason)}</dd>` : ""}
       </dl>
       <p class="note">Used by ${ms.map((x) => `<a href="#/market/${x.id}">${title(x)}</a>`).join(" and ")}.</p>
-      <div class="mono faint" style="font-size:12px;overflow-wrap:anywhere">${esc(o.pool)}</div></div></div>`;
+      <div class="mono faint path">${esc(o.pool)}</div></div></div>`;
   }).join("");
 
   const win = Math.round((state.markets[0]?.oracle.window || 1800) / 60);
   return `<div class="page-head"><div><h1>Oracle</h1>
     <p>The prices Deloan uses, read live from the contract. Every price comes from the on-chain trading pool, averaged over time so a sudden spike cannot liquidate anyone.</p></div></div>
     <div class="grid-2">
-      <div class="card"><div class="card-pad"><h2>Asset prices</h2><p class="muted" style="margin:6px 0 0">${v.usd ? `In US dollars and in GNOT. Dollar prices come from ${esc(net.usd.label)}${net.usd.kind === "coingecko" ? " and are for display; liquidations use each market's on-chain price" : ""}.` : "In GNOT, at the oracle's average price."}</p></div>
+      <div class="card"><div class="card-pad"><h2>Asset prices</h2><p class="muted sub">${v.usd ? `In US dollars and in GNOT. Dollar prices come from ${esc(net.usd.label)}${net.usd.kind === "coingecko" ? " and are for display; liquidations use each market's on-chain price" : ""}.` : "In GNOT, at the oracle's average price."}</p></div>
         ${assets ? `<div class="table-wrap"><table><thead><tr><th>Asset</th>${v.usd ? `<th class="r">USD</th>` : ""}<th class="r">In GNOT</th></tr></thead><tbody>${assets}</tbody></table></div>` : `<div class="empty">No prices yet.</div>`}</div>
       <div class="card card-pad"><h2>How prices protect you</h2><div class="explain">
         <p><b>Time-averaged.</b> Liquidations use the ${win}-minute average, never the live price, so one large trade or a brief wick cannot trigger them.</p>
-        <p><b>Spike brake.</b> If the live price runs away from the average, new borrowing and collateral withdrawals pause until it settles. Repaying and adding collateral always work.</p>
-        <p><b>Liquidity floor.</b> Moving an average costs more the deeper the pool. If the pool's liquidity drops below the market's floor, new borrowing pauses; liquidations carry on so lenders stay covered.</p>
+        <p><b>Spike brake.</b> If the live price runs away from the average, new borrowing and removing collateral from a loan pause until it settles. Repaying and adding collateral always work.</p>
+        <p><b>Liquidity floor.</b> Moving an average costs more the deeper the pool. If the pool's liquidity drops below the market's floor, new borrowing and removing collateral from a loan pause; liquidations carry on so lenders stay covered.</p>
         <p><b>Fails closed.</b> If the pool is halted or locked, lacks price history, or its code is swapped, the feed pauses rather than guess, and liquidations wait.</p>
         <p><b>Isolated.</b> Each market has its own settings, so a problem in one cannot spread to another.</p>
       </div></div>
     </div>
-    <h2 style="margin:24px 0 12px">Feeds</h2>
+    <h2 class="h-24">Feeds</h2>
     <div class="grid-2">${feeds}</div>`;
 }
 
@@ -946,7 +1106,7 @@ function viewSeason() {
   const n = held.size;
   const steps = [1, 2, 3, 4].map((k) => `<div class="mint-step${n >= k ? " got" : ""}${n === k ? " here" : ""}">
       <div class="mint-badges">${k === 4 ? "All 4" : k} badge${k === 1 ? "" : "s"}</div>
-      <div class="mint-n">${s.mints[k]}</div><div class="mint-label">free mint${s.mints[k] === 1 ? "" : "s"}</div></div>`).join("");
+      <div class="mint-n">${esc(s.mints[k])}</div><div class="mint-label">free mint${s.mints[k] === 1 ? "" : "s"}</div></div>`).join("");
   const badges = s.badges.map((b) => {
     const got = held.has(b.id);
     const [href, cta] = BADGE_GO[b.id] || [null, ""];
@@ -959,36 +1119,52 @@ function viewSeason() {
   }).join("");
   const now = Math.floor(Date.now() / 1000);
   const storms = s.storms.length ? s.storms.slice().sort((a, b) => a.start - b.start).map((st) => {
-    const status = now < st.start ? `<span class="badge accent">${countdown(st.start)}</span>`
+    const status = st.cancelled === true ? `<span class="badge">Cancelled</span>`
+      : now < st.start ? `<span class="badge accent">${countdown(st.start)}</span>`
       : now <= st.end ? `<span class="badge bad">Live now</span>` : `<span class="badge">Finished</span>`;
     return `<tr><td>${when(st.start)}</td><td>${esc(st.title)}</td><td class="r">${status}</td></tr>`;
   }).join("") : "";
   const board = s.leaderboard.length ? s.leaderboard.map((r, i) => `<tr${r.address === wallet.address ? ' class="me"' : ""}>
       <td>${i + 1}</td><td class="mono">${esc(short(r.address))}</td>
       <td>${r.badges.split(",").filter(Boolean).map((b) => `<span title="${esc(b)}">${BADGE_ICON[b] || "★"}</span>`).join(" ")}</td>
-      <td class="r">${r.mints}</td></tr>`).join("") : "";
+      <td class="r">${esc(r.mints)}</td></tr>`).join("") : "";
   return `<div class="page-head"><div><h1>Testnet season</h1>
     <p>Earn badges by using Deloan on testnet. Each badge counts toward free mints of the Founding Member NFT on mainnet.</p></div></div>
-    ${s.finalized ? `<div class="banner" style="margin:0 0 16px;width:100%">The season has ended. Badges and free mints are final.</div>` : ""}
-    ${s.startsAt > 0 && !s.finalized ? `<p class="muted" style="margin:-8px 0 16px">Season runs ${when(s.startsAt).slice(0, 10)} to ${when(s.endsAt).slice(0, 10)} (UTC)${Number(s.endsAt) > Math.floor(Date.now() / 1000) ? `, ends ${countdown(s.endsAt)}` : ""}.</p>` : ""}
-    ${usernameCard() ? `<div style="margin-bottom:16px">${usernameCard()}</div>` : ""}
-    <div class="card card-pad"><div class="section-title"><h2>Free mints</h2>${wallet.address ? `<span class="muted">You have ${n} badge${n === 1 ? "" : "s"}: <b>${s.mints[n]}</b> free mint${s.mints[n] === 1 ? "" : "s"}</span>` : `<button class="btn btn-sm btn-primary" data-act="connect">Connect to see yours</button>`}</div>
+    ${s.finalized ? `<div class="banner in-page">The season has ended. Badges and free mints are final.</div>` : ""}
+    ${s.startsAt > 0 && !s.finalized ? `<p class="muted season-dates">Season runs ${when(s.startsAt).slice(0, 10)} to ${when(s.endsAt).slice(0, 10)} (UTC)${Number(s.endsAt) > Math.floor(Date.now() / 1000) ? `, ends ${countdown(s.endsAt)}` : ""}.</p>` : ""}
+    ${usernameCard() ? `<div class="mb-16">${usernameCard()}</div>` : ""}
+    <div class="card card-pad"><div class="section-title"><h2>Free mints</h2>${wallet.address ? `<span class="muted">You have ${n} badge${n === 1 ? "" : "s"}: <b>${esc(s.mints[n])}</b> free mint${s.mints[n] === 1 ? "" : "s"}</span>` : `<button class="btn btn-sm btn-primary" data-act="connect">Connect to see yours</button>`}</div>
       <div class="mint-steps">${steps}</div>
       <p class="note">The Founding Member NFT carries rights, not income: a vote in Deloan governance (NFTs hold 30% of every decision at launch), and early access to new markets.</p></div>
     <div class="badge-grid">${badges}</div>
-    <div class="grid-2" style="margin-top:16px">
-      <div class="card"><div class="card-pad"><h2>Storms</h2><p class="muted" style="margin:6px 0 0">Price crashes announced at least ${Math.round(Number(s.minStormNotice || 259200) / 3600)} hours ahead. Keep your loan healthy to earn Storm Survivor; liquidate the ones who don't.</p></div>
+    <div class="grid-2 mt-16">
+      <div class="card"><div class="card-pad"><h2>Storms</h2><p class="muted sub">Price crashes announced at least ${Math.round(Number(s.minStormNotice || 259200) / 3600)} hours ahead. Keep your loan healthy to earn Storm Survivor; liquidate the ones who don't.</p></div>
         ${storms ? `<div class="table-wrap"><table><tbody>${storms}</tbody></table></div>` : `<div class="empty">No storm announced yet.</div>`}</div>
-      <div class="card"><div class="card-pad"><h2>Leaderboard</h2><p class="muted" style="margin:6px 0 0">${s.holders} address${s.holders === 1 ? "" : "es"} with badges.</p></div>
+      <div class="card"><div class="card-pad"><h2>Leaderboard</h2><p class="muted sub">${esc(s.holders)} address${s.holders === 1 ? "" : "es"} with badges.</p></div>
         ${board ? `<div class="table-wrap"><table><thead><tr><th>#</th><th>Address</th><th>Badges</th><th class="r">Mints</th></tr></thead><tbody>${board}</tbody></table></div>` : `<div class="empty">No badges yet. Be first.</div>`}</div>
     </div>`;
 }
 
+// A network this copy knows but does not offer (config.js deployed: false):
+// Deloan's realm is not on it, so nothing is read from it.
+function viewNotDeployed() {
+  const home = offeredNetworks()[DEFAULT_NETWORK];
+  return `<div class="card empty">Deloan is not deployed on this network yet.${home ? ` <a href="?net=${esc(DEFAULT_NETWORK)}">Open the app on ${esc(home.name)}</a>` : ""}</div>`;
+}
+
+// The markets realm is not on the network yet (the testnet before its
+// deploy). The page checks again every 20 seconds and opens by itself.
+function viewNotLive() {
+  return `<div class="card empty">Deloan is not open on the ${esc(net.name)} yet. Join the list at <a href="https://deloan.xyz/#join">deloan.xyz</a> to hear when it opens.</div>`;
+}
+
 function loading(lines = 4) {
-  return `<div class="card card-pad">${Array.from({ length: lines }, (_, i) => `<div class="skel" style="height:16px;margin:10px 0;width:${90 - i * 12}%">.</div>`).join("")}</div>`;
+  return `<div class="card card-pad">${Array.from({ length: lines }, (_, i) => `<div class="skel skel-line" data-pct="${90 - i * 12}">.</div>`).join("")}</div>`;
 }
 
 // ---------- shell ----------
+
+let shown = ""; // the markup #app holds now
 
 function route() {
   const h = location.hash.replace(/^#\/?/, "");
@@ -1006,12 +1182,10 @@ function render() {
   const r = route();
   document.querySelectorAll(".nav a").forEach((a) =>
     a.classList.toggle("active", a.dataset.route === (r.name === "market" ? "markets" : r.name)));
-  const act = document.activeElement;
-  const focusId = act && act.id && ["INPUT", "SELECT", "TEXTAREA"].includes(act.tagName) ? act.id : null;
-  const caret = focusId && act.tagName === "INPUT" ? act.selectionStart : null;
-
-  let html = state.error && !state.markets
-    ? `<div class="card empty">Cannot reach the chain right now (${esc(state.error)}). Retrying…</div>`
+  const html = !net.deployed ? viewNotDeployed()
+    : state.notLive && !state.markets ? viewNotLive()
+    : state.failed.markets && !state.markets
+    ? `<div class="card empty">Cannot reach the chain right now (${esc(state.failed.markets)}). Retrying…</div>`
     : r.name === "market" ? viewMarket(r.id)
     : r.name === "dashboard" ? viewDashboard()
     : r.name === "oracle" ? viewOracle()
@@ -1019,34 +1193,94 @@ function render() {
     : r.name === "governance" ? viewGovernance()
     : r.name === "season" ? viewSeason()
     : viewMarkets();
-  $("#app").innerHTML = html;
-
-  if (focusId) {
-    const i = document.getElementById(focusId);
-    if (i) { i.focus(); if (caret !== null && i.setSelectionRange) i.setSelectionRange(caret, caret); }
+  const stale = !!state.markets && !!(state.failed.markets || (wallet.address && state.failed.user));
+  const app = $("#app");
+  app.classList.toggle("stale", stale);
+  const out = (stale ? staleNote() : "") + html;
+  // An unchanged page is left alone; a changed one gets focus back on the
+  // control that had it, so the refresh every 20 seconds never moves a
+  // keyboard user's place.
+  if (out !== shown) {
+    const mark = focusMark(document.activeElement);
+    app.innerHTML = out;
+    shown = out;
+    setPcts(app);
+    refocus(app, mark);
   }
   renderHeader();
+}
+
+// What names the focused control in #app, to find it again after a re-render:
+// its id, or the attributes the page builds it with.
+const FOCUS_ATTRS = ["data-act", "data-tab", "data-market", "data-account", "data-i", "data-id", "data-choice", "data-aid", "href"];
+function focusMark(el) {
+  if (!el || !$("#app").contains(el) || el === $("#app")) return null;
+  return {
+    tag: el.tagName, id: el.id,
+    attrs: FOCUS_ATTRS.filter((a) => el.hasAttribute(a)).map((a) => [a, el.getAttribute(a)]),
+    caret: el.tagName === "INPUT" ? el.selectionStart : null,
+  };
+}
+
+function refocus(root, mark) {
+  if (!mark) return;
+  let el = mark.id ? document.getElementById(mark.id) : null;
+  if (!el && !mark.id) {
+    const all = [...root.querySelectorAll(mark.tag)];
+    const find = (attrs) => all.find((e) => attrs.every(([a, v]) => e.getAttribute(a) === v));
+    // The same control, or the one that took its place (Liquidate becoming Close).
+    const rest = mark.attrs.filter(([a]) => a !== "data-act");
+    el = mark.attrs.length || mark.tag === "H1" ? find(mark.attrs) || (rest.length ? find(rest) : null) : null;
+  }
+  if (!el) return;
+  if (el.tagName === "H1") el.tabIndex = -1;
+  el.focus({ preventScroll: true });
+  if (mark.caret !== null && el.setSelectionRange) el.setSelectionRange(mark.caret, mark.caret);
+}
+
+// Says that the figures on screen may be out of date: the latest read failed,
+// so they are from the last read that worked. Actions stay off meanwhile
+// (blocked()).
+function staleNote() {
+  const f = state.failed;
+  const what = f.markets
+    ? `The latest read from the chain failed (${esc(f.markets)}), so the figures below are from ${clock(state.readAt)}.`
+    : state.userAt
+      ? `The latest read of your position failed (${esc(f.user)}), so your figures below are from ${clock(state.userAt)}.`
+      : `Your position could not be read (${esc(f.user)}).`;
+  return `<div class="stale-note" role="status"><span>${what} They may be out of date, so actions are off until a fresh read succeeds. Retrying every 20 seconds.</span>
+    <button class="btn btn-sm" data-act="retry">Retry now</button></div>`;
+}
+
+// Widths and offsets that follow a figure (meters, the health marker, vote
+// bars, placeholders) come from data-pct as a CSS variable: the app's
+// Content-Security-Policy refuses inline style attributes, not CSSOM.
+function setPcts(root) {
+  for (const el of root.querySelectorAll("[data-pct]")) {
+    const n = Number(el.dataset.pct);
+    el.style.setProperty("--pct", `${Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0}%`);
+  }
 }
 
 function renderHeader() {
   $("#nav-season").hidden = !net.season;
   $("#net-badge").textContent = net.name;
   $("#net-badge").className = `badge ${net.key === "mainnet" ? "good" : "accent"}`;
+  const live = net.deployed && !(state.notLive && !state.markets);
   const c = $("#connect");
+  c.hidden = !live;
   c.textContent = wallet.address ? short(wallet.address) : "Connect wallet";
   c.className = wallet.address ? "btn" : "btn btn-primary";
   const b = $("#banner");
   if (wallet.wrongNetwork) {
     b.hidden = false;
     b.innerHTML = `Your wallet is on <b>${esc(wallet.chainId)}</b>; this site uses <b>${esc(net.chainId)}</b>. <button class="btn btn-sm" data-act="switch">Switch network</button>`;
-  } else if (!wallet.installed && wallet.address === null && route().name === "market") {
-    b.hidden = true;
   } else {
     b.hidden = true;
   }
-  const link = $("#realm-link");
-  if (net.explorer) link.href = `${net.explorer}/${net.realm.replace(/^gno\.land\//, "")}`;
-  else link.hidden = true;
+  const link = $("#realm-link"), url = live ? explorerUrl(net, net.realm) : "";
+  link.hidden = !url;
+  if (url) link.href = url;
 }
 
 function toast(text, kind = "") {
@@ -1060,6 +1294,9 @@ function toast(text, kind = "") {
 async function submit(calls, done) {
   state.busy = true; render();
   try {
+    // The plan was built for this account on this network: make sure the
+    // wallet is still there before it signs anything.
+    await wallet.verify();
     const hash = await wallet.send(calls);
     toast(`Done. Transaction ${hash ? hash.slice(0, 10) + "…" : "sent"}.`, "good");
     done?.();
@@ -1071,6 +1308,9 @@ async function submit(calls, done) {
   }
 }
 
+// An amount as the field shows it: every decimal, no thousands separators.
+const amountText = (v, t) => units(v, t.decimals, t.decimals).replace(/,/g, "");
+
 // ---------- events ----------
 
 document.addEventListener("click", async (e) => {
@@ -1081,7 +1321,25 @@ document.addEventListener("click", async (e) => {
   try {
     if (act === "connect") { await wallet.connect(); return; }
     if (act === "switch") { await wallet.switchNetwork(); return; }
+    if (act === "retry") { await refreshAll(); return; }
     if (act === "reload-liq") { await refreshLiquidations(); render(); return; }
+    if (act === "liq-more") { await moreLiquidations(el.dataset.market); render(); return; }
+    if (act === "liq-open" || act === "liq-max") {
+      if (act === "liq-open") state.liqSel = { market: Number(el.dataset.market), account: el.dataset.account, text: "" };
+      const s = liqSelected();
+      if (!s) { state.liqSel = null; render(); return; }
+      state.liqSel.text = amountText(liquidationDefault(s.m, s.i, spendable(s.m.loan)), s.m.loan);
+      render(); return;
+    }
+    if (act === "liq-close") { state.liqSel = null; render(); return; }
+    if (act === "liq-submit") {
+      const s = liqSelected();
+      if (!s) return;
+      const a = liqAnalyse(s.m, s.i, state.liqSel.text);
+      if (!a.ok) return;
+      await submit(a.plan.calls, () => { state.liqSel = null; });
+      return;
+    }
     if (act === "register-name") {
       const name = (state.form.uname || "").trim();
       if (nymError(name) || !state.username?.available) return;
@@ -1096,8 +1354,10 @@ document.addEventListener("click", async (e) => {
       return;
     }
     if (act.startsWith("gov-") && net.gov && state.gov?.cfg) {
+      if (state.gov.trust) { toast(`Governance actions are off: ${state.gov.trust}.`, "bad"); return; }
       const c = state.gov.cfg, gov = (func, args, gas) => ({ pkg: net.gov, func, args, gas });
-      const tokRealm = c.token.slice(0, c.token.lastIndexOf("."));
+      // The token and the address voters approve are the pinned ones, never the node's.
+      const tokRealm = net.govToken.realm;
       if (act === "gov-vote") await submit([gov("Vote", [el.dataset.id, el.dataset.choice], GAS_GOV.Vote)]);
       if (act === "gov-execute") await submit([gov("Execute", [el.dataset.id], GAS_GOV.Execute)]);
       if (act === "gov-apply") await submit([gov("ExecuteQueued", [el.dataset.aid], GAS_GOV.ExecuteQueued)]);
@@ -1107,7 +1367,7 @@ document.addEventListener("click", async (e) => {
         const amount = parseUnits(state.form.lockAmt || "", c.tokenDecimals);
         if (amount === null || amount <= 0n) return;
         const calls = [];
-        if (state.gov.allowance < amount) calls.push({ pkg: tokRealm, func: "Approve", args: [c.address, amount], gas: GAS_GOV.Approve });
+        if (state.gov.allowance < amount) calls.push({ pkg: tokRealm, func: "Approve", args: [GOV_ADDRESS, amount], gas: GAS_GOV.Approve });
         calls.push(gov("Lock", [amount], GAS_GOV.Lock));
         await submit(calls, () => { state.form.lockAmt = ""; });
       }
@@ -1123,7 +1383,8 @@ document.addEventListener("click", async (e) => {
     if (act === "max" && r.name === "market") {
       const m = market(r.id), pos = state.positions[m.id], cfg = TABS[state.panel.tab];
       const a = analyse(m, pos, state.panel.tab, "");
-      state.panel.text = units(a.max, m[cfg.side].decimals, m[cfg.side].decimals).replace(/,/g, "");
+      if (a.blocked) return;
+      state.panel.text = amountText(a.max, m[cfg.side]);
       render(); return;
     }
     if (act === "submit" && r.name === "market") {
@@ -1133,14 +1394,6 @@ document.addEventListener("click", async (e) => {
       await submit(a.plan.calls, () => { state.panel.text = ""; });
       return;
     }
-    if (act === "liquidate") {
-      const m = market(el.dataset.market);
-      const debt = BigInt(el.dataset.debt);
-      const p = plan("Liquidate", { realm: net.realm, realmAddress: state.admin.realmAddress, market: m,
-        wallet: { tokens: state.tokens }, amount: debt, args: [el.dataset.account] });
-      if (spendable(m.loan) < debt / 2n) { toast(`You need ${m.loan.symbol} to repay the loan you liquidate.`, "bad"); return; }
-      await submit(p.calls);
-    }
   } catch (err) {
     toast(err.message || String(err), "bad");
   }
@@ -1149,6 +1402,11 @@ document.addEventListener("click", async (e) => {
 document.addEventListener("input", (e) => {
   if (e.target.dataset.bind) {
     state.form[e.target.dataset.bind] = e.target.value;
+    render();
+    return;
+  }
+  if (e.target.id === "liq-amount" && state.liqSel) {
+    state.liqSel.text = e.target.value;
     render();
     return;
   }
@@ -1172,20 +1430,25 @@ try { const t = localStorage.getItem("theme"); if (t) document.documentElement.d
 
 window.addEventListener("hashchange", async () => {
   state.panel = { tab: "supply", text: "" };
+  state.liqSel = null;
   render();
   window.scrollTo(0, 0);
+  // Screen readers then announce the new page by its heading.
+  refocus($("#app"), { tag: "H1", id: "", attrs: [], caret: null });
+  if (!net.deployed) return;
   if (route().name === "liquidations") { await refreshLiquidations(); render(); }
   if (["season", "dashboard"].includes(route().name)) { await refreshSeason(); render(); }
   if (route().name === "governance") { await refreshGov(); render(); }
 });
 
-// Reconnect silently if this site was approved before.
 (async () => {
   render();
+  // Nothing to read or sign on a network without Deloan.
+  if (!net.deployed) return;
   await refreshAll();
-  if (wallet.installed) {
-    try { const r = await window.adena.GetAccount(); if (r.status === "success") await wallet.refresh(); } catch {}
-  }
+  // Reconnect silently if this site was approved before, and follow account
+  // and network switches from then on.
+  try { await wallet.resume(); } catch {}
   // Skip the refresh while someone is typing: it would re-render under them.
   setInterval(() => { if (!state.busy && !["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName)) refreshAll(); }, 20000);
 })();

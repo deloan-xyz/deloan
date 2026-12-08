@@ -42,21 +42,41 @@ export function price(p, loanDec, collDec, digits = 4) {
 }
 
 // Parse a user-typed decimal into base units; returns null if invalid.
+// Digits and one dot only: a comma is refused rather than guessed at, since
+// "1,5" and "1,500" mean different amounts to different readers.
 export function parseUnits(text, decimals) {
-  const s = String(text).trim().replace(/,/g, "");
+  const s = String(text).trim();
   if (!/^\d*(\.\d*)?$/.test(s) || s === "" || s === ".") return null;
   const [w, f = ""] = s.split(".");
   if (f.length > decimals) return null;
   return BigInt(w || "0") * 10n ** BigInt(decimals) + BigInt((f + "0".repeat(decimals)).slice(0, decimals) || "0");
 }
 
+// parseUnits with the reason when the text is not an amount:
+// { value } or { error }.
+export function parseAmount(text, decimals) {
+  const s = String(text).trim();
+  const value = parseUnits(s, decimals);
+  if (value !== null) return { value };
+  if (s.includes(",")) return { error: "Use a dot for decimals and no thousands separators, like 1500 or 1.5." };
+  if (/^\d*\.\d+$/.test(s)) return { error: `At most ${decimals} decimals.` };
+  return { error: "Enter a valid amount." };
+}
+
 export function short(addr) {
   return addr ? `${addr.slice(0, 8)}…${addr.slice(-6)}` : "";
 }
 
+// A moment given in milliseconds, as HH:MM:SS UTC.
+export function clock(ms) {
+  return new Date(ms).toISOString().slice(11, 19) + " UTC";
+}
+
+// A moment given in seconds, as YYYY-MM-DD HH:MM UTC ("n/a" if no date can
+// show it: a malformed time must not stop the page rendering).
 export function when(unix) {
   const d = new Date(Number(unix) * 1000);
-  return d.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+  return Number.isNaN(d.getTime()) ? "n/a" : d.toISOString().replace("T", " ").slice(0, 16) + " UTC";
 }
 
 export function countdown(unix) {
