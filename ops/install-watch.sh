@@ -15,7 +15,8 @@ install -m 0755 "$SRC/ops/depthwatch.py" "$DST/"
 install -m 0644 "$SRC/ops/notify.py" "$DST/"
 install -m 0644 "$SRC/ops/cex.py" "$DST/"
 for f in chain.py engine.py scenarios.py v3pool.py; do install -m 0644 "$SRC/sim/$f" "$DST/sim/"; done
-git -C "$SRC" rev-parse --short HEAD > "$DST/VERSION"
+# "-dirty" marks code installed from a tree with uncommitted changes.
+git -C "$SRC" describe --always --dirty > "$DST/VERSION"
 
 cat > /etc/systemd/system/deloan-watch.service <<UNIT
 [Unit]
@@ -46,6 +47,8 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# A runaway run is killed here instead of pressing on the node and the site.
+MemoryMax=256M
 TimeoutStartSec=300
 UNIT
 
