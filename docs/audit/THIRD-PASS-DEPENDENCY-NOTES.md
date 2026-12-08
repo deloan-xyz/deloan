@@ -110,7 +110,7 @@ Three mechanisms, none visible through the halt module:
   before multiplying (v1/oracle.gno:320-321
   `beforeOrAt.TickCumulative() + ((after-before)/observationTimeDelta)*targetDelta`), so a cumulative can be off
   by up to `observationTimeDelta` ticks-seconds. Over a 600 s window that is < 1 tick of mean. oracleConsult's own
-  mean uses floor for negatives (v1/oracle.gno:50-53), identical to tickprice.MeanTick (p/tickprice/tickprice.gno:103-116).
+  mean uses floor for negatives (v1/oracle.gno:50-53), identical to tickprice.MeanTick (p/tickprice/tickprice.gno:106-119).
 
 ## Key facts for tests
 

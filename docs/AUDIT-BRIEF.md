@@ -50,8 +50,10 @@ Toolchain: the gnoland-1 tree (`chain/mainnet` branch, e75fef82c, 2026-09-19).
   attacker (see the review notes).
 - **Roles** (`r/markets/admin.gno`): the guardian acts instantly but only
   one way: freeze, pause, and cancel queued actions other than guardian and
-  owner changes. Lifting a freeze or pause is owner-only (instant), and the
-  owner can revoke the guardian instantly. The owner queues every other change
+  owner changes. Lifting a freeze or pause is owner-only (instant); after an
+  unpause, liquidations and withdrawals of supplied tokens wait together as
+  long as the pause lasted, at most one hour. The owner can revoke the
+  guardian instantly. The owner queues every other change
   (new market, parameters, oracle pool and tolerances, fee recipient,
   guardian, owner, delay) behind a public delay of 48 h (bounded to 24 h..30
   days; actions expire 14 days after they become executable). Ownership
@@ -112,8 +114,10 @@ action.
 - **Views** (`PositionOf`, `HealthFactor`, `IsLiquidatable`) preview fees
   up to the current block. Market totals in `Render` are as of the last
   transaction.
-- **`Borrowers`** iterates all positions per page: fine at Phase 0 sizes, not
-  at thousands of positions.
+- **`BorrowersJSON` and `LiquidatableJSON`** page through positions with a
+  bounded cost (at most 1,000 positions visited and 200 borrowers checked per
+  page), so a page can come back short or empty while more follow; callers
+  continue from `next` until it is empty.
 - **Pool observation cardinality** on wugnot/GNS is 1 today and must be raised
   (permissionless) to at least 1860 (window + 60) at least one window before
   launch; the realm refuses to price the pool until then.
