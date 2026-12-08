@@ -1,7 +1,8 @@
 // de.loan landing page: signup forms and the cookie choice. No framework.
 (function () {
   var cfg = window.DELOAN_SITE || {};
-  var EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  // The same checks as the signup service, so it never refuses what passed here.
+  var EMAIL = /^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,24}$/;
   var ADDR = /^g1[02-9ac-hj-np-z]{38}$/;
   var store = {
     get: function (k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
@@ -25,7 +26,8 @@
     box.hidden = false;
     if (document.activeElement) document.activeElement.blur();
     box.focus({ preventScroll: true });
-    box.scrollIntoView({ behavior: "smooth", block: "center" });
+    var still = window.matchMedia && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    box.scrollIntoView({ behavior: still ? "auto" : "smooth", block: "center" });
   }
 
   function collect(form) {
@@ -34,7 +36,7 @@
     if (f.company && f.company.value) data.company = f.company.value; // bots only
     if (f.address) data.address = (f.address.value || "").trim().toLowerCase();
     if (form.querySelectorAll) {
-      data.interests = Array.prototype.map.call(form.querySelectorAll("input[name=interest]:checked"), function (i) { return i.value; });
+      data.topics = Array.prototype.map.call(form.querySelectorAll("input[name=topic]:checked"), function (i) { return i.value; });
     }
     return data;
   }
@@ -66,7 +68,10 @@
           if (!r.ok) throw new Error(r.status);
           done(form, data.email);
         })
-        .catch(function () { note(form, "Something went wrong. Please try again in a moment.", true); })
+        .catch(function (err) {
+          note(form, err.message === "429" ? "Too many tries from your connection. Please wait a minute, then try again."
+            : "Something went wrong. Please try again in a moment.", true);
+        })
         .then(function () { btn.disabled = false; });
     });
   });

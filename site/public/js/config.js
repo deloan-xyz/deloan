@@ -1,12 +1,12 @@
-// Site settings. Both are empty until the hosting and email provider are chosen.
+// Site settings.
 window.DELOAN_SITE = {
-  // Where the signup form POSTs JSON: {email, address, interests[], source, consentAt}.
-  // Empty = preview mode: nothing is sent and the form says so.
-  // On the real site (Cloudflare Pages) this is the Pages Function in
-  // functions/api/subscribe.js; anywhere else the form stays in preview mode.
+  // Where the signup form POSTs JSON: {email, address, topics[], source, consentAt}:
+  // /api/subscribe on deloan.xyz (site/server/signup.py behind nginx) and on a
+  // Pages copy (functions/api/subscribe.js). Anywhere else it is empty: preview
+  // mode, nothing is sent and the form says so.
   subscribeEndpoint: /(^|\.)deloan\.xyz$|\.pages\.dev$/.test(location.hostname) ? "/api/subscribe" : "",
-  // A cookie-free analytics script (for example a self-hosted Plausible or
-  // Umami), loaded only after the visitor accepts. Empty = no analytics.
+  // A cookie-free visit counter, loaded only after the visitor accepts.
+  // Empty: none. Name it in privacy.html before setting it.
   analyticsSrc: "",
   analyticsDomain: "deloan.xyz",
 };

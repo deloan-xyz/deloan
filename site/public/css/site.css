@@ -139,3 +139,4 @@ legend { font-size: 14px; font-weight: 500; margin-bottom: 10px; }
   .facts div, .facts div + div { padding: 26px 14px 28px 0; }
   .facts div:nth-child(even) { padding-left: 14px; }
 }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .cookies { animation: none; } }

@@ -2,7 +2,7 @@
 CREATE TABLE IF NOT EXISTS signups (
   email      TEXT PRIMARY KEY,
   address    TEXT NOT NULL DEFAULT '',
-  interests  TEXT NOT NULL DEFAULT '[]',
+  topics     TEXT NOT NULL DEFAULT '[]',
   source     TEXT NOT NULL DEFAULT '',
   consent_at TEXT,
   created_at TEXT NOT NULL,

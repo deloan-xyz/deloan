@@ -30,21 +30,22 @@ NOTIFY_FROM = os.environ.get("DELOAN_SIGNUP_NOTIFY_FROM", "signups@deloan.xyz")
 NOTIFY_SMTP = os.environ.get("DELOAN_SIGNUP_SMTP", "127.0.0.1:25")
 EMAIL = re.compile(r"^[^\s@]{1,64}@[^\s@]{1,190}\.[^\s@]{2,24}$")
 ADDR = re.compile(r"^g1[02-9ac-hj-np-z]{38}$")
-INTERESTS = {"lend", "borrow", "lp", "season", "build"}
+TOPICS = {"lend", "borrow", "lp", "season", "build"}
+COLUMNS = ("email", "address", "topics", "source", "consent_at", "created_at", "updated_at")
 SCHEMA = """CREATE TABLE IF NOT EXISTS signups (
   email      TEXT PRIMARY KEY,
   address    TEXT NOT NULL DEFAULT '',
-  interests  TEXT NOT NULL DEFAULT '[]',
+  topics     TEXT NOT NULL DEFAULT '[]',
   source     TEXT NOT NULL DEFAULT '',
   consent_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 )"""
-UPSERT = """INSERT INTO signups (email, address, interests, source, consent_at, created_at, updated_at)
-VALUES (:email, :address, :interests, :source, :consent, :now, :now)
+UPSERT = """INSERT INTO signups (email, address, topics, source, consent_at, created_at, updated_at)
+VALUES (:email, :address, :topics, :source, :consent, :now, :now)
 ON CONFLICT(email) DO UPDATE SET
   address = COALESCE(NULLIF(excluded.address, ''), signups.address),
-  interests = CASE WHEN excluded.interests = '[]' THEN signups.interests ELSE excluded.interests END,
+  topics = CASE WHEN excluded.topics = '[]' THEN signups.topics ELSE excluded.topics END,
   consent_at = COALESCE(excluded.consent_at, signups.consent_at),
   updated_at = excluded.updated_at"""
 
@@ -57,6 +58,18 @@ def db():
     return conn
 
 
+def migrate(conn):
+    """A database made before 2026-12-07 calls the topics column by an older
+    name: rename it in place, once. The rows are not touched."""
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(signups)")]
+    if "topics" in cols:
+        return
+    old = [c for c in cols if c not in COLUMNS]
+    if len(old) != 1:
+        raise SystemExit("signups: cannot tell which column holds the topics")
+    conn.execute('ALTER TABLE signups RENAME COLUMN "%s" TO topics' % old[0].replace('"', '""'))
+
+
 def validate(d):
     """Returns (row, error). A filled honeypot returns (None, None): accept silently."""
     if not isinstance(d, dict):
@@ -65,8 +78,8 @@ def validate(d):
         return None, None
     email = str(d.get("email") or "").strip().lower()
     address = str(d.get("address") or "").strip().lower()
-    interests = d.get("interests") if isinstance(d.get("interests"), list) else []
-    interests = [i for i in interests if i in INTERESTS][:5]
+    topics = d.get("topics") if isinstance(d.get("topics"), list) else []
+    topics = [t for t in topics if isinstance(t, str) and t in TOPICS][:5]
     source = str(d.get("source") or "")[:16]
     if not EMAIL.match(email):
         return None, "email"
@@ -75,7 +88,7 @@ def validate(d):
     if source == "join" and not d.get("consentAt"):
         return None, "consent"
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    return {"email": email, "address": address, "interests": json.dumps(interests), "source": source,
+    return {"email": email, "address": address, "topics": json.dumps(topics), "source": source,
             "consent": now if d.get("consentAt") else None, "now": now}, None
 
 
@@ -88,7 +101,7 @@ def notify(row, existed):
     """
     if not NOTIFY_TO:
         return
-    topics = json.loads(row["interests"]) or []
+    topics = json.loads(row["topics"]) or []
     body = "\n".join([
         "email:    " + row["email"],
         "address:  " + (row["address"] or "(none given)"),
@@ -129,10 +142,27 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def same_site(self):
+        """Only the site's own pages may post here (W4). A plain HTML form
+        cannot send a JSON content type, and a cross-site script that does
+        needs a CORS preflight, which this service never grants. A browser
+        always sends Origin on such a POST; when present it must be this
+        site, as nginx forwards it in Host."""
+        ctype = (self.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if ctype != "application/json":
+            return False
+        origin = self.headers.get("origin")
+        return origin is None or origin == "https://" + (self.headers.get("host") or "")
+
     def do_POST(self):
         if self.path != "/api/subscribe":
             return self.reply(404, {"error": "not found"})
-        n = int(self.headers.get("content-length") or 0)
+        if not self.same_site():
+            return self.reply(403, {"error": "origin"})
+        try:
+            n = int(self.headers.get("content-length") or 0)
+        except ValueError:
+            n = -1
         if n <= 0 or n > 4096:
             return self.reply(413, {"error": "size"})
         try:
@@ -165,8 +195,13 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    with db() as conn:
-        conn.execute(SCHEMA)
+    conn = db()
+    try:
+        with conn:
+            conn.execute(SCHEMA)
+            migrate(conn)
+    finally:
+        conn.close()
     ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
 
 
