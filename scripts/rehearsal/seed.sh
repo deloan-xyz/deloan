@@ -33,14 +33,26 @@ pool)
 markets)
   RISK=(400000000000000000 550000000000000000 100000000000000000 500000000000000000 100000000000000000)
   RATE=(20000000000000000 50000000000000000 3000000000000000000 800000000000000000)
-  # m1: lend GNS against GNOT; m2: lend GNOT against GNS (caps from the risk report)
-  call radmin $MKT QueueCreateMarket "$GNS" "$WUGNOT" "$POOLP" $WINDOW 200 "$MINLIQ" "${RISK[@]}" 500000000000 225000000000 250000000000 "${RATE[@]}" "$RADMIN"
-  call radmin $MKT QueueCreateMarket "$WUGNOT" "$GNS" "$POOLP" $WINDOW 200 "$MINLIQ" "${RISK[@]}" 100000000000 35000000000 600000000000 "${RATE[@]}" "$RADMIN"
+  # m1: lend GNS against GNOT; m2: lend GNOT against GNS (caps from the risk
+  # report, then the minimum open debt per position: 10 GNS, 1 GNOT).
+  # Execute takes the ids the Queue calls returned, never assumed ones.
+  call radmin $MKT QueueCreateMarket "$GNS" "$WUGNOT" "$POOLP" $WINDOW 200 "$MINLIQ" "${RISK[@]}" 500000000000 225000000000 250000000000 10000000 "${RATE[@]}" "$RADMIN"
+  A1=$(returned_id)
+  call radmin $MKT QueueCreateMarket "$WUGNOT" "$GNS" "$POOLP" $WINDOW 200 "$MINLIQ" "${RISK[@]}" 100000000000 35000000000 600000000000 1000000 "${RATE[@]}" "$RADMIN"
+  A2=$(returned_id)
+  [ -n "$A1" ] && [ -n "$A2" ] || { echo "a QueueCreateMarket call returned no action id; see AdminJSON" >&2; exit 1; }
   sleep 65
-  call radmin $MKT Execute 1
-  call radmin $MKT Execute 2
+  call radmin $MKT Execute "$A1"
+  M1=$(returned_id)
+  call radmin $MKT Execute "$A2"
+  M2=$(returned_id)
+  printf 'M1=%s\nM2=%s\n' "$M1" "$M2" > "$R/markets.ids"
+  echo "actions $A1 and $A2 executed: markets $M1 and $M2 (recorded in $R/markets.ids)"
   ;;
 positions)
+  M1=$(sed -n 's/^M1=\([0-9][0-9]*\)$/\1/p' "$R/markets.ids" 2>/dev/null) || true
+  M2=$(sed -n 's/^M2=\([0-9][0-9]*\)$/\1/p' "$R/markets.ids" 2>/dev/null) || true
+  [ -n "$M1" ] && [ -n "$M2" ] || { echo "no market ids in $R/markets.ids: run markets first" >&2; exit 1; }
   SEND=200000000000ugnot call bob gno.land/r/gnoland/wugnot Deposit
   SEND=200000000000ugnot call alice gno.land/r/gnoland/wugnot Deposit
   call radmin gno.land/r/gnoswap/gns Transfer "$ALICE" 1000000000000
@@ -50,12 +62,12 @@ positions)
     call $who gno.land/r/gnoland/wugnot Approve "$MKT_ADDR" 9000000000000000
     call $who gno.land/r/gnoswap/gns Approve "$MKT_ADDR" 9000000000000000
   done
-  call alice $MKT Supply 1 400000000000        # 400k GNS to lend
-  call alice $MKT Supply 2 80000000000         # 80k GNOT to lend
-  call bob $MKT SupplyCollateral 1 100000000000 # 100k GNOT
-  call bob $MKT Borrow 1 120000000000           # 120k GNS, HF ~1.84
-  call radmin $MKT SupplyCollateral 2 200000000000 # 200k GNS (~49.8k GNOT)
-  call radmin $MKT Borrow 2 19000000000            # 19k GNOT, near the 40% limit
+  call alice $MKT Supply $M1 400000000000        # 400k GNS to lend
+  call alice $MKT Supply $M2 80000000000         # 80k GNOT to lend
+  call bob $MKT SupplyCollateral $M1 100000000000 # 100k GNOT
+  call bob $MKT Borrow $M1 120000000000           # 120k GNS, HF ~1.84
+  call radmin $MKT SupplyCollateral $M2 200000000000 # 200k GNS (~49.8k GNOT)
+  call radmin $MKT Borrow $M2 19000000000            # 19k GNOT, near the 40% limit
   ;;
 stress)
   # Sell GNS into the pool: GNS falls against GNOT, market 2's GNS collateral

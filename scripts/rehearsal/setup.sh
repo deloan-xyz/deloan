@@ -24,8 +24,9 @@ mkdir -p "$R"
 
 if [ "${1:-}" = deploy ]; then
   source "$SRC/scripts/rehearsal/lib.sh"
-  "$SRC/scripts/deploy_tree.py" --remote "$RPC" --chainid dev --home "$R/keys" --key radmin "$R/gnoswap"
-  "$SRC/scripts/deploy_tree.py" --remote "$RPC" --chainid dev --home "$R/keys" --key radmin "$R/deloan"
+  # --rehearsal: no release manifest; refused for any chain but a loopback "dev" one.
+  "$SRC/scripts/deploy_tree.py" --rehearsal --remote "$RPC" --chainid dev --home "$R/keys" --key radmin "$R/gnoswap"
+  "$SRC/scripts/deploy_tree.py" --rehearsal --remote "$RPC" --chainid dev --home "$R/keys" --key radmin "$R/deloan"
   exit 0
 fi
 
