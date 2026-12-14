@@ -132,6 +132,7 @@ legend { font-size: 14px; font-weight: 500; margin-bottom: 10px; }
 }
 @media (max-width: 600px) {
   .nav nav a { display: none; }
+  .nav nav a.nav-app { display: inline; }
   .hero-cta, .hero-cta .btn { justify-items: stretch; text-align: center; width: 100%; }
   .full-form .row { grid-template-columns: minmax(0, 1fr); }
   .cookies { flex-direction: column; align-items: stretch; gap: 14px; bottom: 12px; }
