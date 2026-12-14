@@ -16,10 +16,13 @@ FORMAT = 1
 ADDR_RE = re.compile(r"^g1[02-9ac-hj-np-z]{38}$")
 
 # Changing a deployer here is a reviewed code change, on purpose: a build for
-# the wrong key would occupy the real package paths for good.
+# the wrong key would occupy the real package paths for good. Mainnet and onyx
+# use the same key, so the package paths are the same on both chains; a
+# testnet build still cannot go to mainnet (chain id, stand-ins and testnet
+# markers are checked).
 NETWORKS = {
     "mainnet": {"chain_id": "gnoland-1", "remote": "https://rpc.gno.land",
-                "deployer": "g1vfkv284vqp2pcvu4yvsws4rp3px35p3rfn2g29", "testnet": False},
+                "deployer": "g1cgvw7a8kvf32gncc87d5cf9289c3g052jmtf58", "testnet": False},
     "onyx": {"chain_id": "onyx-1", "remote": "https://rpc.onyx.testnets.gno.land",
              "deployer": "g1cgvw7a8kvf32gncc87d5cf9289c3g052jmtf58", "testnet": True},
 }

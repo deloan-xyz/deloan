@@ -168,11 +168,11 @@ class Manifest(unittest.TestCase):
         bad = "\n".join(rm.check_tree(self.root, rm.load_manifest(self.root)))
         self.assertIn("testnet stand-ins and cannot go to mainnet", bad)
         self.assertIn("testnet marker", bad)
-        # The same tree under the onyx deployer but labelled mainnet.
+        # The same tree under another deployer but labelled mainnet.
         shutil.rmtree(self.root)
         os.makedirs(self.root)
         self.build("onyx")
-        m = rm.make_manifest(self.root, "mainnet", ONYX, "0" * 40, "x")
+        m = rm.make_manifest(self.root, "mainnet", OTHER, "0" * 40, "x")
         bad = "\n".join(rm.check_tree(self.root, m))
         self.assertIn("does not match network mainnet", bad)
         self.assertIn("testnet stand-ins and cannot go to mainnet", bad)
@@ -184,7 +184,7 @@ class Manifest(unittest.TestCase):
         shutil.rmtree(self.root)
         os.makedirs(self.root)
         self.build("mainnet")
-        m = rm.make_manifest(self.root, "onyx", MAIN, "0" * 40, "x")
+        m = rm.make_manifest(self.root, "onyx", OTHER, "0" * 40, "x")
         bad = "\n".join(rm.check_tree(self.root, m))
         self.assertIn("no testnet stand-ins", bad)
         self.assertIn("does not match network onyx", bad)
@@ -202,7 +202,7 @@ class Manifest(unittest.TestCase):
         self.assertIn("--chainid", rm.check_target(m, "gnoland-1", m["remote"], "onyx-1", ONYX)[0])
         self.assertIn("--remote", rm.check_target(m, "onyx-1", "https://rpc.gno.land", "onyx-1", ONYX)[0])
         self.assertIn("reports chain id", rm.check_target(m, "onyx-1", m["remote"], "gnoland-1", ONYX)[0])
-        self.assertIn("not this build's deployer", rm.check_target(m, "onyx-1", m["remote"], "onyx-1", MAIN)[0])
+        self.assertIn("not this build's deployer", rm.check_target(m, "onyx-1", m["remote"], "onyx-1", OTHER)[0])
 
     def test_normalize_remote(self):
         self.assertEqual(rm.normalize_remote("HTTPS://RPC.gno.land:443/"), "https://rpc.gno.land")
@@ -405,7 +405,7 @@ class Deploy(unittest.TestCase):
             with self.assertRaises(dt.DeployError) as e:
                 self.run_deploy(**kw)
             self.assertIn(word, str(e.exception))
-        dt.key_address = lambda home, key: MAIN
+        dt.key_address = lambda home, key: OTHER
         with self.assertRaises(dt.DeployError) as e:
             self.run_deploy()
         self.assertIn("not this build's deployer", str(e.exception))

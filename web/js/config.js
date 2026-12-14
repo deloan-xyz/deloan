@@ -6,10 +6,10 @@
 // for by name, the app says so and reads nothing from it.
 import { DEV } from "./build.js";
 
-const DEPLOYER = "g1vfkv284vqp2pcvu4yvsws4rp3px35p3rfn2g29";
-// Testnet builds deploy under a separate testnet-only key.
-const TESTNET_DEPLOYER = "g1cgvw7a8kvf32gncc87d5cf9289c3g052jmtf58";
-const testnetBase = `gno.land/r/${TESTNET_DEPLOYER}/deloan`;
+// One key deploys on mainnet and on onyx, so the package paths match
+// (scripts/release_manifest.py).
+const DEPLOYER = "g1cgvw7a8kvf32gncc87d5cf9289c3g052jmtf58";
+const testnetBase = `gno.land/r/${DEPLOYER}/deloan`;
 
 // The tokens each network's markets may use. The app computes with these and
 // checks the node's answers against them (trust.js): a node that lied about a
