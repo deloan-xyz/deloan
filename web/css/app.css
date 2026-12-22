@@ -252,6 +252,7 @@ td.r, th.r { text-align: right; }
 .toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px; z-index: 50; max-width: min(380px, calc(100vw - 32px)); }
 .toast { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--accent); box-shadow: var(--shadow); border-radius: 10px; padding: 12px 14px; font-size: 14px; word-break: break-word; }
 .toast.good { border-left-color: var(--good); }
+.toast.warn { border-left-color: var(--warn); }
 .toast.bad { border-left-color: var(--bad); }
 .skel { color: transparent !important; background: linear-gradient(90deg, var(--surface-2), var(--line), var(--surface-2)); background-size: 200% 100%; animation: sk 1.2s infinite; border-radius: 6px; }
 @keyframes sk { to { background-position: -200% 0; } }

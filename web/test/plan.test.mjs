@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { plan, limit, check, repayOffer, liquidationMax, liquidationDefault, checkLiquidation, liquidationSeize,
-  reopensAt, withdrawHold, liquidationHold, FULL_LIQUIDATION_HF, FEE_SLACK_BPS, PRICE_SLACK_BPS } from "../js/plan.js";
+  reopensAt, withdrawHold, liquidationHold, healthOf, FULL_LIQUIDATION_HF, FEE_SLACK_BPS, PRICE_SLACK_BPS } from "../js/plan.js";
 
 const GNOT = { key: "gno.land/r/gnoland/wugnot.wugnot", realm: "gno.land/r/gnoland/wugnot", wrapsNative: true };
 const GNS = { key: "gno.land/r/gnoswap/gns.GNS", realm: "gno.land/r/gnoswap/gns", wrapsNative: false };
@@ -250,4 +250,30 @@ test("the withdraw check refuses during the hold; every other action is as befor
   assert.equal(checkAt("release", m, room, T(1), T(1000), NOW), "");
   // While still paused the pause message comes first.
   assert.match(checkAt("withdraw", unpaused({ paused: true }), lender, T(1), T(1000), NOW), /paused/);
+});
+
+test("a full collateral cap stops new depositors, not a borrower protecting a loan", () => {
+  // p/market SupplyCollateral: `if !defending && newTotal > CollateralCap`.
+  for (const collateralTotal of ["200000000", "250000000"]) { // at the cap, and past it
+    const m = mk({ collateralTotal });
+    const borrower = pos({ debt: T(1), collateral: T(1) });
+    assert.deepEqual(limit("collateral", { market: m, position: borrower, spendable: T(50) }), { max: T(50), label: "Wallet" });
+    assert.equal(checkAt("collateral", m, borrower, T(50), T(50)), "");
+    assert.equal(limit("collateral", { market: m, position: pos(), spendable: T(50) }).max, 0n);
+    assert.match(checkAt("collateral", m, pos(), T(1), T(50)), /At most 0 GNOT \(up to the collateral cap\)/);
+  }
+});
+
+test("borrowing waits while a market holds more collateral than its cap", () => {
+  // p/market Borrow refuses with ErrCollateralCap above the cap, not at it.
+  const p = pos({ debt: T(5), collateral: T(100), maxBorrow: String(T(10)), healthFactor: String(9n * WAD) });
+  assert.equal(checkAt("borrow", mk({ collateralTotal: "200000000" }), p, T(1)), "");
+  assert.match(checkAt("borrow", mk({ collateralTotal: "200000001" }), p, T(1)), /more collateral than its cap/);
+  assert.equal(checkAt("repay", mk({ collateralTotal: "200000001" }), p, T(1)), "");
+});
+
+test("a loan without a health figure is unknown, not safe", () => {
+  assert.equal(healthOf(pos()), null); // no loan
+  assert.equal(healthOf(pos({ debt: "1", healthFactor: null })), undefined); // a loan, price feed down
+  assert.equal(healthOf(pos({ debt: "1", healthFactor: "990000000000000000" })), "990000000000000000");
 });

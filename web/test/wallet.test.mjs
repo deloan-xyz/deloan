@@ -1,7 +1,7 @@
 // node --test web/test/wallet.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Wallet } from "../js/wallet.js";
+import { Wallet, UnclearError } from "../js/wallet.js";
 
 const NET = { chainId: "onyx-1", name: "onyx testnet", rpc: ["https://rpc.example"], gasPrice: 1n };
 const ALICE = "g1j0lf76uuzs22vhqxvp3qxfwzgmwsk0atmqsuxq";
@@ -17,7 +17,8 @@ function fakeAdena(account) {
     },
     async AddEstablish() { return { status: "success" }; },
     On(ev, fn) { a.on.push(ev); a.handlers[ev] = fn; },
-    async DoContract(tx) { a.sent.push(tx); return { status: "success", data: { hash: "HASH" } }; },
+    answer: { status: "success", data: { hash: "HASH" } },
+    async DoContract(tx) { a.sent.push(tx); return a.answer; },
   };
   globalThis.window = { adena: a };
   return a;
@@ -101,7 +102,56 @@ test("send builds one transaction from the calls", async () => {
   const a = fakeAdena({ address: ALICE, chainId: "onyx-1" });
   const w = wallet();
   await w.connect();
-  const hash = await w.send([{ pkg: "gno.land/r/x", func: "Supply", args: ["1", 5n], gas: 10e6 }]);
-  assert.equal(hash, "HASH");
+  await w.send([{ pkg: "gno.land/r/x", func: "Supply", args: ["1", 5n], gas: 10e6 }]);
   assert.deepEqual(a.sent[0].messages[0].value, { caller: ALICE, send: "", pkg_path: "gno.land/r/x", func: "Supply", args: ["1", "5"] });
+});
+
+// What the wallet answers decides what the page may say. Shapes: Adena's
+// approve-transaction page (the node's own result on success; hash, error and
+// log on failure).
+const CALL = [{ pkg: "gno.land/r/x", func: "Repay", args: ["1", 5n], gas: 10e6 }];
+const REFUSED = "msg:0,success:false,log:--= Error =--\nData: market: position would be unhealthy\nMsg Traces:\n";
+async function answered(answer) {
+  const a = fakeAdena({ address: ALICE, chainId: "onyx-1" });
+  a.answer = answer;
+  const w = wallet();
+  await w.connect();
+  return { a, out: w.send(CALL) };
+}
+
+test("send asks the wallet to wait for the block, and reports the block that executed it", async () => {
+  const ok = { ResponseBase: { Error: null, Log: "msg:0,success:true,log:,events:[]" } };
+  const { a, out } = await answered({ status: "success", data: { hash: "HASH", height: "42", check_tx: ok, deliver_tx: ok } });
+  assert.deepEqual(await out, { hash: "HASH", height: 42 });
+  assert.equal(a.sent[0].commit, true);
+});
+
+test("a transaction the node only accepted is not reported as executed", async () => {
+  // A wallet that does not know the commit flag, and one that answers height 0.
+  assert.deepEqual(await (await answered({ status: "success", data: { hash: "HASH" } })).out, { hash: "HASH", height: 0 });
+  assert.deepEqual(await (await answered({ status: "success", data: { hash: "HASH", height: "0" } })).out, { hash: "HASH", height: 0 });
+});
+
+test("a failure inside the block is a failure, wherever the wallet reports it", async () => {
+  const bad = { ResponseBase: { Error: { "@type": "/std.InternalError" }, Log: REFUSED } };
+  for (const answer of [
+    { status: "failure", type: "TRANSACTION_FAILED", data: { hash: "ab", error: "Error", log: REFUSED } },
+    { status: "failure", type: "TRANSACTION_FAILED", data: { deliverTx: { log: REFUSED } } },
+    { status: "success", data: { hash: "HASH", height: "42", deliver_tx: bad } },
+  ]) {
+    await assert.rejects((await answered(answer)).out, /failed and nothing was moved: market: position would be unhealthy$/);
+  }
+});
+
+test("a lost answer is reported as unknown, never as failed", async () => {
+  await assert.rejects((await answered({ status: "failure", type: "NETWORK_TIMEOUT", message: "timeout", data: {} })).out,
+    (e) => e instanceof UnclearError && e.hash === "" && /not known yet/.test(e.message));
+  // Signed and sent, but no answer from the chain: the hash is there to look up.
+  await assert.rejects((await answered({ status: "failure", type: "TRANSACTION_FAILED", data: { hash: "ab", error: "Error: timed out" } })).out,
+    (e) => e instanceof UnclearError && e.hash === "ab");
+});
+
+test("a refusal by the user stays the wallet's own message", async () => {
+  await assert.rejects((await answered({ status: "failure", type: "TRANSACTION_REJECTED", message: "The transaction has been rejected by the user.", data: {} })).out,
+    (e) => !(e instanceof UnclearError) && e.message === "The transaction has been rejected by the user.");
 });

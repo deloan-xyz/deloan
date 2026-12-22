@@ -1,11 +1,11 @@
 import { pickNetwork, explorerUrl, offeredNetworks, DEFAULT_NETWORK } from "./config.js";
 import { DEV } from "./build.js";
 import { Chain, ChainError, readPages } from "./chain.js";
-import { Wallet } from "./wallet.js";
+import { Wallet, UnclearError } from "./wallet.js";
 import { pkgAddress } from "./address.js";
 import { checkMarkets, checkAdmin, adminProblem, checkPosition, checkWallet, checkLiqPage,
   checkGovConfig, checkVoter, checkHolder, checkProposal, checkProposals } from "./trust.js";
-import { plan, limit, check, repayOffer, liquidationMax, liquidationDefault, checkLiquidation, liquidationSeize, withdrawHold, liquidationHold,
+import { plan, limit, check, repayOffer, liquidationMax, liquidationDefault, checkLiquidation, liquidationSeize, withdrawHold, liquidationHold, healthOf,
   FULL_LIQUIDATION_HF, GAS_RESERVE } from "./plan.js";
 import { WAD, PRICE_SCALE, units, compact, pct, ratio, price, parseUnits, parseAmount, short, clock, when, countdown, esc } from "./fmt.js";
 
@@ -295,8 +295,12 @@ function meter(used, cap, label, t) {
   </div>`;
 }
 
+// Health factors on screen: null is "no loan", undefined is "a loan, but no
+// price to judge it by" (plan.js healthOf, hfOf).
+const hfText = (hf) => hf === null ? "Safe" : hf === undefined ? "Unknown" : ratio(hf);
 function hfClass(hf) {
   if (hf === null) return "good";
+  if (hf === undefined) return "warn";
   const n = Number(BigInt(hf)) / 1e18;
   return n < 1.1 ? "bad" : n < 1.5 ? "warn" : "good";
 }
@@ -409,14 +413,14 @@ function viewMarket(id) {
   } else if (!pos) {
     posCard = `<div class="card card-pad"><h2>Your position</h2>${loading(3)}</div>`;
   } else {
-    const hf = pos.healthFactor;
-    const hfNum = hf === null ? null : Number(BigInt(hf)) / 1e18;
+    const hf = healthOf(pos), unknown = hf === undefined;
+    const hfNum = hf === null || unknown ? null : Number(BigInt(hf)) / 1e18;
     const mark = hfNum === null ? 100 : Math.max(0, Math.min(100, ((hfNum - 0.8) / 1.2) * 100));
     posCard = `<div class="card card-pad">
       <div class="section-title"><h2>Your position</h2>${pos.liquidatable ? `<span class="badge bad">Liquidatable</span>` : ""}</div>
-      <div class="health"><span class="health-value ${hfClass(hf)}">${hf === null ? "Safe" : ratio(hf)}</span><span class="muted">health factor</span></div>
-      <div class="health-bar"><i data-pct="${mark}"></i></div>
-      <div class="health-scale"><span>Liquidation below 1.00</span><span>Safer</span></div>
+      <div class="health"><span class="health-value ${hfClass(hf)}">${hfText(hf)}</span><span class="muted">health factor</span></div>
+      ${unknown ? `<p class="note">The price feed is down, so the health of this loan is not known. If the price comes back lower, the loan can be liquidated at once. Repaying and adding collateral work meanwhile.</p>` : `<div class="health-bar"><i data-pct="${mark}"></i></div>
+      <div class="health-scale"><span>Liquidation below 1.00</span><span>Safer</span></div>`}
       <dl class="kv mt-16">
         <dt>Supplied</dt><dd>${amt(pos.supplied, L)}</dd>
         <dt>Collateral</dt><dd>${amt(pos.collateral, C)}</dd>
@@ -455,7 +459,7 @@ function actionPanel(m, pos) {
     </div>
     <div class="preview" id="preview">${a.preview}</div>
     ${a.steps}
-    <button class="btn btn-primary btn-block" data-act="submit" ${a.ok && !state.busy ? "" : "disabled"}>${state.busy ? "Waiting for wallet…" : esc(cfg.verb || cfg.label)}</button>
+    <button class="btn btn-primary btn-block" data-act="submit" ${a.ok && !state.busy ? "" : "disabled"}>${state.busy ? busyText() : esc(cfg.verb || cfg.label)}</button>
     <div class="error">${esc(a.error || "")}</div>
     ${t.wrapsNative ? `<p class="note">GNOT is wrapped and unwrapped for you in the same transaction.</p>` : ""}
   </div>`;
@@ -488,8 +492,7 @@ function analyse(m, pos, tab, text) {
   if (tab === "release") nColl = coll - amount;
   if (["borrow", "repay", "collateral", "release"].includes(tab)) {
     const before = hfOf(m, coll, debt), after = hfOf(m, nColl, nDebt);
-    const f = (h) => h === null ? "Safe" : h === undefined ? "n/a" : ratio(h);
-    out.preview = `Health factor <b class="num">${f(before)}</b><span class="arrow">→</span><b class="num health-value inline ${hfClass(after ?? null)}">${f(after)}</b>`;
+    out.preview = `Health factor <b class="num">${hfText(before)}</b><span class="arrow">→</span><b class="num health-value inline ${hfClass(after)}">${hfText(after)}</b>`;
   } else if (tab === "supply") {
     out.preview = `You will earn about <b>${pct(m.supplyApr)}</b> a year, variable.`;
   } else {
@@ -586,7 +589,7 @@ function liqForm(m, i) {
     </div>
     <div class="preview">${a.seize === null ? "" : `You receive about <b>${amt(a.seize, C)}</b>, the ${pct(m.params.liquidationBonus, 0)} bonus included.`}</div>
     ${a.steps}
-    <button class="btn btn-primary btn-block" data-act="liq-submit" ${a.ok && !state.busy ? "" : "disabled"}>${state.busy ? "Waiting for wallet…" : "Liquidate"}</button>
+    <button class="btn btn-primary btn-block" data-act="liq-submit" ${a.ok && !state.busy ? "" : "disabled"}>${state.busy ? busyText() : "Liquidate"}</button>
     <div class="error">${esc(a.error)}</div>
     <p class="note">You have ${amt(spendable(L), L)} to repay with${L.wrapsNative ? `, after keeping ${units(GAS_RESERVE, 6)} GNOT for fees` : ""}.</p>
   </div>`;
@@ -994,21 +997,25 @@ function viewDashboard() {
   const collV = sum(rows.map((r) => v.value(r.p.collateral, r.m.collateral)));
   const debtV = sum(rows.map((r) => v.value(r.p.debt, r.m.loan)));
   const worth = [walletV, lentV, collV, debtV].includes(null) ? null : walletV + lentV + collV - debtV;
-  const hfs = rows.filter((r) => r.p.healthFactor).map((r) => BigInt(r.p.healthFactor));
+  const healths = rows.map((r) => healthOf(r.p)).filter((h) => h !== null);
+  const hfs = healths.filter((h) => h !== undefined).map(BigInt);
   const lowest = hfs.length ? hfs.reduce((a, b) => (b < a ? b : a)) : null;
+  const unknown = healths.length - hfs.length; // loans without a price to judge them by
+  const loansNote = [lowest === null ? "" : `lowest health ${ratio(lowest)}`,
+    unknown ? `health of ${unknown} loan${unknown === 1 ? "" : "s"} unknown` : ""].filter(Boolean).join("; ") || "no open loans";
 
   const mine = `<div class="stats">
     ${stat("Net worth", money(v, worth), "wallet + lent + collateral − debt")}
     ${stat("Lent", money(v, lentV), "earning fees")}
     ${stat("Collateral", money(v, collV), "securing your loans")}
-    ${stat("Borrowed", money(v, debtV), lowest === null ? "no open loans" : `lowest health ${ratio(lowest)}`)}
+    ${stat("Borrowed", money(v, debtV), loansNote)}
   </div>`;
 
   const active = rows.filter((r) => BigInt(r.p.supplied) > 0n || BigInt(r.p.collateral) > 0n || BigInt(r.p.debt) > 0n);
   const positions = active.length ? `<div class="table-wrap"><table><thead><tr><th>Market</th><th class="r">Lent</th><th class="r">Collateral</th><th class="r">Debt</th><th class="r">Health</th></tr></thead><tbody>
     ${active.map(({ m, p }) => `<tr><td><a href="#/market/${m.id}">${title(m)}</a></td>
       <td class="r">${amt(p.supplied, m.loan, 2)}</td><td class="r">${amt(p.collateral, m.collateral, 2)}</td><td class="r">${amt(p.debt, m.loan, 2)}</td>
-      <td class="r">${p.healthFactor ? `<span class="badge ${hfClass(p.healthFactor)}">${ratio(p.healthFactor)}</span>` : `<span class="muted">no loan</span>`}</td></tr>`).join("")}
+      <td class="r">${healthOf(p) === null ? `<span class="muted">no loan</span>` : `<span class="badge ${hfClass(healthOf(p))}">${hfText(healthOf(p))}</span>`}</td></tr>`).join("")}
     </tbody></table></div>` : `<div class="empty">No positions yet. <a href="#/">Open a market</a> to lend or borrow.</div>`;
 
   const walletTable = `<div class="table-wrap"><table><tbody>
@@ -1288,18 +1295,45 @@ function toast(text, kind = "") {
   el.className = `toast ${kind}`;
   el.textContent = text;
   $("#toasts").appendChild(el);
-  setTimeout(() => el.remove(), kind === "bad" ? 12000 : 7000);
+  setTimeout(() => el.remove(), { bad: 12000, warn: 30000 }[kind] || 7000);
 }
 
+// state.busy says what the page waits for.
+const busyText = () => ({ wallet: "Waiting for wallet…", chain: "Waiting for the block…", figures: "Updating figures…" })[state.busy];
+
+// Signs and sends one action. "Done" is said only once a block has executed
+// it: a transaction the node accepts can still fail there, when the price
+// moved, a cap filled up or it ran out of gas. `done` clears what was typed,
+// also when the end is unknown, so a second press does not repeat it.
 async function submit(calls, done) {
-  state.busy = true; render();
+  state.busy = "wallet"; render();
   try {
     // The plan was built for this account on this network: make sure the
     // wallet is still there before it signs anything.
     await wallet.verify();
-    const hash = await wallet.send(calls);
-    toast(`Done. Transaction ${hash ? hash.slice(0, 10) + "…" : "sent"}.`, "good");
+    let tx, lost = "";
+    try {
+      tx = await wallet.send(calls);
+    } catch (e) {
+      if (!(e instanceof UnclearError)) throw e;
+      tx = { hash: e.hash, height: 0 };
+      lost = e.message;
+    }
+    state.busy = "chain"; render();
+    if (!tx.height) {
+      const end = await chain.waitTx(tx.hash);
+      if (end?.failed) throw end.failed;
+      if (!end) {
+        toast(`${lost || "The transaction was sent, but no block shows it yet."} Check your figures here before you try again.`, "warn");
+        done?.();
+        return;
+      }
+      tx.height = end.height;
+    }
+    toast(`Done, in block ${tx.height}.${tx.hash ? ` Transaction ${tx.hash.slice(0, 10)}…` : ""}`, "good");
     done?.();
+    state.busy = "figures"; render();
+    await chain.waitPast(tx.height); // so the figures read next include it
   } catch (e) {
     toast(e.message || String(e), "bad");
   } finally {

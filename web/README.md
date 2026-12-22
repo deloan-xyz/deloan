@@ -32,6 +32,13 @@ off. A queued change or a proposal the node sends malformed is shown as
 unreadable, never rendered. When a read fails, the page says the figures may
 be out of date and keeps every action off until a fresh read succeeds.
 
+A transaction counts as done only when a block has executed it. The app asks
+the wallet to wait for the block; a wallet that answers earlier, or loses its
+connection, is followed up by looking the transaction's hash up on the node.
+A failure inside the block is shown with the chain's reason, and an unknown
+end is called unknown. In the same way a loan the chain gives no health factor
+for, because the price feed is down, is shown as "Unknown", never as safe.
+
 After an unpause, lenders' withdrawals wait with liquidations, as long as the
 pause lasted and at most one hour (the markets realm refuses both until
 then); the Withdraw tab and the Liquidations page say when they reopen, timed

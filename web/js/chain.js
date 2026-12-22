@@ -64,9 +64,76 @@ export class Chain {
   }
 
   async height() {
-    const r = await fetch(`${this.rpc}/status`, { cache: "no-store" });
+    const r = await fetch(`${this.rpc}/status`, { cache: "no-store", signal: AbortSignal.timeout(TX_TIMEOUT) });
     return Number((await r.json()).result.sync_info.latest_block_height);
   }
+
+  // How a transaction ended: { height, failed } once a block holds it
+  // (failed is null when it executed, else a TxFailed), null while none does or the node cannot say.
+  async txResult(hash) {
+    const hex = hashHex(hash);
+    if (!hex) return null;
+    const r = await fetch(`${this.rpc}/tx?hash=0x${hex}`, { cache: "no-store", signal: AbortSignal.timeout(TX_TIMEOUT) });
+    const t = (await r.json()).result, height = Number(t?.height), base = t?.tx_result?.ResponseBase;
+    if (!base || !Number.isSafeInteger(height) || height <= 0) return null;
+    return { height, failed: base.Error ? new TxFailed(base.Log) : null };
+  }
+
+  // Asks for that until a block holds the transaction, or `patience`
+  // milliseconds have passed (then null).
+  async waitTx(hash, { patience = 60_000, every = 1500 } = {}) {
+    if (!hashHex(hash)) return null;
+    return until(() => this.txResult(hash), patience, every);
+  }
+
+  // Waits until the state after block `height` can be read. A node answers
+  // from the last block it finished, which is one behind while it works on the
+  // next, so this waits for the block after it. Gives up quietly.
+  async waitPast(height, { patience = 15_000, every = 1000 } = {}) {
+    return until(async () => (await this.height()) > height, patience, every);
+  }
+}
+
+const TX_TIMEOUT = 10_000; // for one of the requests above, in milliseconds
+
+// Runs `ask` until it answers something, at most `patience` milliseconds; a
+// failed request counts as no answer.
+async function until(ask, patience, every) {
+  const end = Date.now() + patience;
+  for (;;) {
+    try {
+      const got = await ask();
+      if (got) return got;
+    } catch { /* asked again */ }
+    if (Date.now() + every > end) return null;
+    await new Promise((next) => setTimeout(next, every));
+  }
+}
+
+// A transaction hash as hex, from hex or from base64 (wallets answer with
+// either); "" for anything else, so no other text reaches the node's URL.
+export function hashHex(hash) {
+  const s = String(hash ?? "");
+  if (/^[0-9a-fA-F]{64}$/.test(s)) return s.toLowerCase();
+  if (!/^[A-Za-z0-9+/]{43}=$/.test(s)) return "";
+  return Array.from(atob(s), (c) => c.charCodeAt(0).toString(16).padStart(2, "0")).join("");
+}
+
+// A transaction the chain refused or that failed in its block. Either way none
+// of its calls took effect.
+export class TxFailed extends Error {
+  constructor(log) {
+    super(`The transaction failed and nothing was moved: ${txReason(log)}`);
+  }
+}
+
+// Why it failed, in one line, from the chain's log.
+export function txReason(log) {
+  const s = String(log || "");
+  const gas = /gas used \((\d+)\) exceeds tx's gas wanted \((\d+)\)/.exec(s);
+  if (gas) return `it ran out of gas (the limit was ${Number(gas[2]).toLocaleString("en-US")})`;
+  const m = /Data: ([^\n]+)/.exec(s);
+  return (m ? m[1] : s.split("\n")[0]).trim().slice(0, 300) || "transaction failed";
 }
 
 export class ChainError extends Error {

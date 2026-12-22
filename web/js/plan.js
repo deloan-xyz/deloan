@@ -112,6 +112,9 @@ export function limit(tab, { market: m, position: pos, spendable }) {
       return { max: min(ltvRoom, capRoom, BigInt(m.available), BigInt(pos.maxBorrow)), label: "Can borrow" };
     }
     case "collateral": {
+      // A borrower may go past the cap to protect a loan (p/market
+      // SupplyCollateral): anyone could fill it just before a fall.
+      if (debt > 0n) return { max: spendable, label: "Wallet" };
       const room = atLeast0(BigInt(m.params.collateralCap) - BigInt(m.collateralTotal));
       return room < spendable ? { max: room, label: "Up to the collateral cap" } : { max: spendable, label: "Wallet" };
     }
@@ -137,6 +140,12 @@ export function limit(tab, { market: m, position: pos, spendable }) {
   }
   throw new Error(`unknown tab ${tab}`);
 }
+
+// A position's health factor: null without a loan, undefined when there is a
+// loan and the chain gives no figure because it has no price, else the figure.
+// PositionJSON answers null for the first two alike; only the debt tells them
+// apart, and a loan nobody can price is not a safe one.
+export const healthOf = (pos) => (BigInt(pos.debt) === 0n ? null : pos.healthFactor ?? undefined);
 
 // ---------- after an unpause ----------
 // Lenders' withdrawals and liquidations reopen together after an unpause, as
@@ -186,6 +195,9 @@ export function check(tab, { market: m, position: pos, amount, max, label, token
   if (tab === "borrow" || (tab === "release" && debt > 0n)) {
     if (m.oracle.status === "thin") return "The price pool is thinner than this market's floor, so borrowing and removing collateral from a loan wait until liquidity returns. Repaying and adding collateral still work.";
     if (m.oracle.status !== "ok") return "The price feed is not settled right now, so borrowing and removing collateral from a loan wait. Try again shortly.";
+  }
+  if (tab === "borrow" && BigInt(m.collateralTotal) > BigInt(m.params.collateralCap)) {
+    return "This market holds more collateral than its cap, because borrowers may always add some to protect a loan. Borrowing waits until the total is back under the cap. Repaying and adding collateral still work.";
   }
   if (amount > max) return `At most ${show(max, token)} (${label.toLowerCase()}).`;
   const minDebt = minDebtOf(m);

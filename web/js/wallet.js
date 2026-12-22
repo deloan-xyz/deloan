@@ -1,6 +1,16 @@
 // Adena wallet (gno.land's browser wallet). Nothing here holds keys: every
 // transaction is built in the page and signed inside Adena after the user
 // approves it there.
+import { TxFailed } from "./chain.js";
+
+// The wallet stopped waiting without saying how the transaction ended: it may
+// be in a block or still get into one. hash is "" when the wallet gave none.
+export class UnclearError extends Error {
+  constructor(hash = "") {
+    super("The wallet lost contact with the node, so it is not known yet whether this transaction went through.");
+    this.hash = hash;
+  }
+}
 
 export class Wallet {
   constructor(net, onChange) {
@@ -88,6 +98,10 @@ export class Wallet {
   }
 
   // Send one transaction made of several realm calls. calls: [{pkg, func, args, send, gas}]
+  // Returns { hash, height }. height is the block that executed it, or 0 when
+  // the wallet only handed it to the node: that is not a success yet, since a
+  // transaction the node accepts can still fail in its block. Throws
+  // TxFailed with the chain's reason, or UnclearError when nobody knows.
   async send(calls, memo = "Deloan") {
     const gasWanted = calls.reduce((s, c) => s + (c.gas || 50_000_000), 0) * 3 / 2;
     const gasFee = Math.ceil((gasWanted / 1000) * Number(this.net.gasPrice)) + 1;
@@ -105,12 +119,24 @@ export class Wallet {
       gasFee,
       gasWanted: Math.ceil(gasWanted),
       memo,
+      // Asks the wallet to wait for the block and to report how the
+      // transaction ended there. A wallet that does not know the flag answers
+      // as soon as the node has it, without a height.
+      commit: true,
     });
-    if (r.status !== "success") {
-      const detail = r.data?.deliverTx?.log || r.data?.checkTx?.log || r.message || "transaction failed";
-      const m = String(detail).match(/Data: ([^\n]+)/);
-      throw new Error(m ? m[1] : detail);
+    const d = r.data || {}, hash = d.hash || "";
+    // A failure the chain itself explained is final, wherever the wallet put it.
+    const log = d.log || d.deliverTx?.log || d.checkTx?.log
+      || [d.deliver_tx, d.check_tx].map((x) => x?.ResponseBase).find((x) => x?.Error)?.Log;
+    if (r.status === "success") {
+      if ([d.deliver_tx, d.check_tx].some((x) => x?.ResponseBase?.Error)) throw new TxFailed(log);
+      const height = Number(d.height);
+      return { hash, height: Number.isSafeInteger(height) && height > 0 ? height : 0 };
     }
-    return r.data?.hash;
+    if (log) throw new TxFailed(log);
+    // Sent, but the wallet has no answer from the chain: a timeout, or a
+    // failure that names the transaction and not the reason.
+    if (r.type === "NETWORK_TIMEOUT" || hash) throw new UnclearError(hash);
+    throw new Error(r.message || "The wallet did not send the transaction.");
   }
 }
